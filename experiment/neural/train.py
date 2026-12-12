@@ -119,7 +119,8 @@ class TrainingRun:
         self.cache = TableCache(self.game)
         self.pool = build_pool(cfg, hooks) if cfg.uses_pool else None
         self.mixtures = OuterMixtures(self.game, self.cache) if cfg.evaluate_mixtures and self.exact_env else None
-        self.mirror_snapshot: TorchActor | None = None
+        # 首个外环也从初始参数的冻结副本开始，包含 hooks 加载的权重。
+        self.mirror_snapshot: TorchActor | None = self._latest() if cfg.mirror_refresh == "outer" else None
         self.learner_games = 0
         self.n_snapshots = 0
         self.n_oracles = 0

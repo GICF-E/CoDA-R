@@ -1,13 +1,15 @@
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from experiment.common.io_util import load_jsonl
 from experiment.experiments.methods import build_config
+from experiment.neural.budget import measured_run
 from experiment.neural.config import RunConfig
 from experiment.neural.nfsp import run_nfsp
 from experiment.neural.psro import run_psro
-from experiment.neural.train import run_training
+from experiment.neural.train import TrainHooks, TrainingRun, run_training
 
 
 def _evals(cell: Path) -> list[dict]:
@@ -30,6 +32,22 @@ def test_exact_estimator_and_sweep_paths(tmp_path: Path):
     for i, extra in enumerate((dict(loss_estimator = "exact"), dict(detection = "sweep"), dict(rule = "pfsp"))):
         cfg = build_config("coda_r", "kuhn_poker", 0, 4_000_000, dict(ent_final = 0.01, eta = 0.1), **extra).shrunk()
         assert run_training(cfg, tmp_path / str(i))["games"] == cfg.budget
+
+
+@measured_run
+def test_outer_mirror_is_frozen_from_the_first_rollout(tmp_path: Path):
+    cfg = RunConfig(env = "kuhn_poker", label = "A6", seed = 100, budget = 128,
+                    mirror_refresh = "outer", outer_rollouts = 2, games_per_rollout = 16)
+    run = TrainingRun(cfg, tmp_path, TrainHooks())
+    first = run.mirror_snapshot
+    assert first is not None
+    initial = run.learner.net.pi.weight.detach().clone()
+    with torch.no_grad():
+        run.learner.net.pi.weight.add_(1.0)
+    assert torch.equal(first.net.pi.weight, initial)
+    run._outer_boundary(roll = 1, latest_table = None)
+    assert run.mirror_snapshot is not None
+    assert torch.equal(run.mirror_snapshot.net.pi.weight, run.learner.net.pi.weight)
 
 
 def test_nfsp_repeats_with_the_same_chance_seed(tmp_path: Path):
