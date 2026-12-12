@@ -259,12 +259,14 @@ class OpponentPool:
         self.estimator.update(member_id, count, mean_loss)
 
     def snapshot(self) -> dict[str, list[Any]]:
-        """日志用：当前成员、败率估计、训练场系数与有效局数。"""
+        """记录训练场与实时投影。读取快照不能提前冻结下个外环的系数。"""
         ids = self.ids
         out = self.output()
+        field = self._training_field(out) if self._frozen_field is not None else out.field
         return dict(
             pool_ids = ids,
             pool_losses_est = self.estimator.losses(ids).tolist(),
-            pool_field = out.field[:-1].tolist(),
+            pool_field = field[:-1].tolist(),
+            pool_projected_field = out.field[:-1].tolist(),
             pool_n_eff = self.estimator.n_eff(ids).tolist(),
         )

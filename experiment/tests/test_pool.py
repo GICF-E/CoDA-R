@@ -74,10 +74,22 @@ def test_freeze_field_keeps_outer_step_coefficients():
     pool.add("a", None, "oracle", initial_loss = 0.7)
     first = pool.begin_rollout(64).field.copy()
     pool.end_rollout(exact_losses = {"a": 0.5})
+    snapshot = pool.snapshot()
+    np.testing.assert_allclose(snapshot["pool_field"], first[:-1])
+    assert snapshot["pool_projected_field"] == [0.0]
     assert np.allclose(pool.begin_rollout(64).field, first)
     pool.end_rollout()
     pool.end_outer_step()
+    assert pool.snapshot()["pool_field"] == [0.0]
     assert pool.begin_rollout(64).field[0] == 0.0
+
+
+def test_snapshot_does_not_freeze_next_outer_step():
+    pool = _pool(freeze = True)
+    pool.add("a", None, "oracle", initial_loss = 0.5)
+    assert pool.snapshot()["pool_field"] == [0.0]
+    pool.add_observations("a", 64, 1.0)
+    assert pool.begin_rollout(64).field[0] > 0.0
 
 
 def test_estimator_resets_on_a_jump_and_exact_overrides():
