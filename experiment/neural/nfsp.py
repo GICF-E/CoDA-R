@@ -53,6 +53,8 @@ def run_nfsp(cfg: RunConfig, out_dir: Path) -> dict[str, Any]:
     game = load_game(cfg.env)
     span = score_span(game)
     env = rl_environment.Environment(game)
+    # OpenSpiel 的机会事件采样器使用独立的随机数生成器。
+    env.seed(cfg.seed)
     info_size: Any = int(env.observation_spec()["info_state"][0])
     agents = [
         nfsp_mod.NFSP(

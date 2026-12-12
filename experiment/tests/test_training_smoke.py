@@ -5,6 +5,7 @@ import numpy as np
 from experiment.common.io_util import load_jsonl
 from experiment.experiments.methods import build_config
 from experiment.neural.config import RunConfig
+from experiment.neural.nfsp import run_nfsp
 from experiment.neural.psro import run_psro
 from experiment.neural.train import run_training
 
@@ -29,6 +30,19 @@ def test_exact_estimator_and_sweep_paths(tmp_path: Path):
     for i, extra in enumerate((dict(loss_estimator = "exact"), dict(detection = "sweep"), dict(rule = "pfsp"))):
         cfg = build_config("coda_r", "kuhn_poker", 0, 4_000_000, dict(ent_final = 0.01, eta = 0.1), **extra).shrunk()
         assert run_training(cfg, tmp_path / str(i))["games"] == cfg.budget
+
+
+def test_nfsp_repeats_with_the_same_chance_seed(tmp_path: Path):
+    cfg = RunConfig(env = "kuhn_poker", label = "nfsp", seed = 100, budget = 128,
+                    algorithm = "nfsp", hidden = 8, games_per_rollout = 32, eval_points = 3,
+                    nfsp_anticipatory = 0.5, nfsp_min_buffer = 8, nfsp_batch_size = 8,
+                    nfsp_learn_every = 4, nfsp_reservoir_capacity = 256, nfsp_replay_capacity = 256)
+    curves = []
+    for name in ("first", "repeat"):
+        run_nfsp(cfg, tmp_path / name)
+        curves.append([(r["games"], r["exploitability"]) for r in _evals(tmp_path / name)])
+    assert curves[0][-1][0] == cfg.budget
+    assert curves[0] == curves[1]
 
 
 def test_psro_spends_the_whole_budget(tmp_path: Path):
