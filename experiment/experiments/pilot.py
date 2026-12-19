@@ -12,7 +12,7 @@ from experiment.experiments.cells import train_spec
 from experiment.experiments.mechanisms import DISTILL_STEPS, HOLE_CFR_ITERATIONS, _cfr_table, _distilled
 from experiment.experiments.methods import build_config
 from experiment.experiments.protocol import ABLATION_GAMES, DEV_SEEDS, MAIN_BUDGET, PROBE_CONTROLS
-from experiment.experiments.report import Pair, diagnostics, group, load_results, write_grid_report
+from experiment.experiments.report import CellResult, Pair, diagnostics, group, load_results, write_grid_report
 from experiment.neural.config import config_from_dict
 from experiment.neural.envs import load_game
 from experiment.neural.train import TrainHooks, run_training
@@ -40,6 +40,7 @@ BASELINES: dict[str, tuple[str, dict[str, Any]]] = {
     "inverse sqrt lr": ("rnad", dict(lr_power = 0.5)),
     **{f"constant entropy {x}": ("rnad", dict(ent_start = x, ent_final = x)) for x in (0.01, 0.05, 0.1, 0.2)},
 }
+COMBINED = "no snapshots + probes 16"
 POOL: dict[str, dict[str, Any]] = {
     "full": {}, "post probes": dict(detection = "post"), "no probes": dict(detection = "none"),
     "exact losses": dict(loss_estimator = "exact"), "no oracle": dict(oracle = "none"),
@@ -49,6 +50,7 @@ POOL: dict[str, dict[str, Any]] = {
     **{f"kappa {x}": dict(kappa = float(x)) for x in (8, 32, 64)},
     **{f"probes {x}": dict(probe_games = x) for x in PROBE_CONTROLS},
     **{f"c {x}": dict(coda_c = x) for x in (1.5, 7.5)},
+    COMBINED: dict(snapshots_keep = 0, probe_games = 16),
 }
 
 
@@ -71,7 +73,8 @@ def specs(smoke: bool) -> tuple[list[CellSpec], list[CellSpec]]:
             for phase, variants in enumerate(({k: ("rnad", v) for k, v in STABILITY.items()},
                                                BASELINES, {k: ("coda_r", v) for k, v in POOL.items()}), 1):
                 for name, (method, changes) in variants.items():
-                    opts: dict[str, Any] = dict(evaluate_mixtures = False, gradient_diagnostics = True)
+                    # Preserve the original development grid and its saved IDs. P3 A is the formal setting.
+                    opts: dict[str, Any] = dict(evaluate_mixtures = False, gradient_diagnostics = True, snapshots_keep = 2)
                     if phase == 1:
                         opts.update(ent_start = 0.05, tail_eval_rollouts = 1)
                     else:
@@ -92,6 +95,30 @@ def _run(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     return run_training(config_from_dict(payload["config"]), cell_dir, hooks)
 
 
+def _snapshot_probe_lines(results: list[CellResult]) -> list[str]:
+    """只比较同一游戏、同一种子下齐全的四组，同时报告空池期等因素带来的预算变化。"""
+    labels = ("P3 full", "P3 no snapshots", "P3 probes 16", f"P3 {COMBINED}")
+    lines = ["## P3 历史快照与探测预算", "",
+             "P3 的原参照组（full）保留两个历史快照，每批探测 64 局。A 取消快照，B 将探测减至 16 局，C 同时应用两项改动。",
+             "四组均固定 κ=16。只列出四组齐全的种子。正式 CoDA-R 采用 A 组（no snapshots）。",
+             "前四个数值为末段平均 Expl。交互差为 (C − B) − (A − full)，负值表示减少探测后取消快照更有利。",
+             "最后两列依次给出 A 相对 full、C 相对 B 的实际局数变化。空池时跳过探测。", "",
+             "|游戏|种子|full|A|B|C|交互差|节省探测局数|增加训练局数|",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for (env, seed), runs in sorted(group(results, lambda r: (r.cfg.env, r.cfg.seed)).items()):
+        by_label = {r.cfg.label: r for r in runs}
+        if not all(label in by_label for label in labels):
+            continue
+        arms = [by_label[label] for label in labels]
+        base, a, b, c = [r.metrics()["tail_mean"] for r in arms]
+        probes = [r.summary["breakdown"].get("probe", 0) for r in arms]
+        learner = [r.summary["learner_games"] for r in arms]
+        lines.append(f"|{env}|{seed}|{base:.4g}|{a:.4g}|{b:.4g}|{c:.4g}|{(c-b)-(a-base):+.4g}|"
+                     f"{probes[0]-probes[1]} / {probes[2]-probes[3]}|"
+                     f"{learner[1]-learner[0]} / {learner[3]-learner[2]}|")
+    return lines + [""]
+
+
 def run_pilot(options: RunOptions) -> Path:
     out = prepare_output(options)
     bases, cells = specs(options.smoke)
@@ -102,9 +129,10 @@ def run_pilot(options: RunOptions) -> Path:
     ready = [c for c in cells if not c.payload["prep"] or initial.get(c.payload["prep"], {}).get("status") == "done"]
     records = run_cells(ready, _run, options)
     results = load_results(out, records)
-    notes = ["P1 从相同 CFR+ 蒸馏起点出发，P2 和 P3 从随机初始化出发。",
+    notes = ["本组开发实验用于选择正式 CoDA-R 实验的训练配置。P1 从相同 CFR+ 蒸馏起点出发，P2 和 P3 从随机初始化出发。",
              "P2 和 P3 共用四百万局日程的前缀，末段指前缀的最后 20%。开发种子不参加正式统计。"]
-    lines = ["## 训练诊断", "", "|Game|Arm|Δ expl at end|adv std|floor hit|update KL|clip|grad cosine|probe share|",
+    lines = _snapshot_probe_lines(results)
+    lines += ["## 训练诊断", "", "|Game|Arm|Δ expl at end|adv std|floor hit|update KL|clip|grad cosine|probe share|",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for (env, name), runs in sorted(group(results).items()):
         hist = [row for run in runs for row in run.history if "adv_std" in row]
@@ -118,8 +146,9 @@ def run_pilot(options: RunOptions) -> Path:
                      f"{values[2]:.3g}|{values[3]:.3g}|{share:.1%}|")
     pairs = [Pair(f"P1 {v}", "P1 full") for v in STABILITY if v != "full"]
     pairs += [Pair(f"P3 {v}", "P3 full") for v in POOL if v != "full"]
+    pairs += [Pair(f"P3 {COMBINED}", f"P3 {v}") for v in ("no snapshots", "probes 16")]
     pairs += [Pair("P3 full", "P2 " + v) for v in BASELINES]
-    write_grid_report(out, "Pilot · P1 / P2 / P3", notes, results, len(cells), pairs, lines)
+    write_grid_report(out, "Pilot · P1 / P2 / P3", notes, results, len(cells), pairs, lines, plots = False)
     if options.max_cells is None:
         require_complete(bases + cells, {**initial, **records})
     return out

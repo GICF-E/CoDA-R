@@ -32,6 +32,7 @@ PAIRS = [
     Pair(title("coda_r"), title("nfsp"), "mix_average_expl", "exploitability"),
 ]
 NOTES = [
+    "CoDA-R 不加入历史快照。无 oracle 对照的池始终为空，使用 CoDA-R 选定的参数进行自博弈。",
     f"预算 B = {MAIN_BUDGET} 局算法性对局；熵在前 0.8B 内线性退到熵终值，末段 [0.8B, B] 保持不变。",
     "主指标 tail_mean，次要指标 tail_worst 与 at_budget；全程曲线与 AUC 只作描述。",
     "所有方法的配置来自 tune-a / tune-b（调参 seed 900-902，不进入本表）。",

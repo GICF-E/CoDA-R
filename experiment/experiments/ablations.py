@@ -41,7 +41,7 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "A8 proximal form = loss KL": dict(proximal = "kl"),
     "A9 pool capacity 4": dict(pool_capacity = 4),
     "A9 pool capacity 16": dict(pool_capacity = 16),
-    "A9 snapshots kept 0": dict(snapshots_keep = 0),
+    "A9 snapshots kept 2": dict(snapshots_keep = 2),
     "A9 snapshots kept 4": dict(snapshots_keep = 4),
 }
 NOTES = [

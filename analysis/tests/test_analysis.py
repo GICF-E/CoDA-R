@@ -4,6 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from analysis import data
 from analysis.data import Outputs
 from analysis.figures import FIGURES
 from analysis.figures.mechanisms import ABLATION_DISPLAY
@@ -11,12 +12,32 @@ from analysis.figures.tuning import edge_flags
 from analysis.plots import held_matrix
 from analysis.style import MIXTURE_METHODS, SINGLE_METHODS, UPPER_BOUND_METHODS, method_style
 from analysis.tables import write_tables
-from experiment.common.io_util import append_jsonl
+from experiment.common.io_util import append_jsonl, write_json
 from experiment.common.runner import CellSpec, RunOptions, prepare_output, run_cells
 from experiment.experiments.ablations import VARIANTS
 from experiment.neural.config import RunConfig
 
 BUDGET = 1000
+
+
+def test_only_complete_retained_theory_is_reused_at_default_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    new_root = tmp_path / "outputs-v2"
+    monkeypatch.setattr(data, "OUTPUT_ROOT", new_root)
+    name = "theory-anchor-witness"
+    legacy = tmp_path / "outputs" / name
+    for i, spec in enumerate(data.cells(name, False)):
+        sub = legacy / f"old-{i}"
+        sub.mkdir(parents = True)
+        append_jsonl(legacy / "cells.jsonl", dict(cell_id = sub.name, status = "done", payload = spec.payload))
+        write_json(sub / "summary.json", dict(runs = [{"seed": i}]))
+        if i == 0:
+            with pytest.raises(ValueError, match = "incomplete"):
+                Outputs(new_root).theory(name)
+    assert len(Outputs(new_root).theory(name)) == 4
+    assert not Outputs(tmp_path / "custom").theory(name)
+    assert "theory-sampling" not in data.RETAINED_THEORY
+    (new_root / name).mkdir(parents = True)
+    assert not Outputs(new_root).theory(name)
 
 
 def _fake_training(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:

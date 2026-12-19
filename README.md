@@ -18,7 +18,7 @@ We evaluate policies in Leduc poker, Goofspiel(4), and one-die Liar’s Dice wit
 | `diag-tail` · Late-training degradation | Vary entropy and learning rate schedules in R-NaD-PPO and CoDA-R to measure their effects on late increases in exploitability. |
 | `ablations` · Component studies | Vary individual components of CoDA-R under matched training conditions to measure their effects on policy quality and detection delay. |
 
-Additional runs without an oracle and with exact best responses isolate the contribution of opponent generation to each selection rule. We report exact best-response runs separately because they require additional computation.
+The no-oracle control uses self-play with CoDA-R’s tuned settings and an empty opponent pool. Exact best-response controls measure the effect of oracle strength and require additional computation.
 
 <details>
 <summary>Ablations A1–A11</summary>
@@ -33,7 +33,7 @@ Additional runs without an oracle and with exact best responses isolate the cont
 | A6 | Mirror refresh | Measure sensitivity to the update frequency of the self-play opponent. |
 | A7 | Frozen opponent weights | Isolate the effect of updating opponent weights during training. |
 | A8 | Proximal regularization | Compare policy quality across forms of regularization. |
-| A9 | Pool composition | Vary pool capacity and the number of retained policies. |
+| A9 | Pool composition | Vary pool capacity and measure the effect of adding two or four historical snapshots. |
 | A10 | Weight normalization | Separate the effects of relative opponent weights and total training weight. |
 | A11 | Matched PFSP | Compare CoDA-R and PFSP under identical training settings apart from the selection rule. |
 
@@ -80,15 +80,26 @@ The matrix-game experiments test theoretical predictions for exact and approxima
 | T11 | `theory-oracle-rate` | Measure the effect of adding exact or approximate best responses on convergence rates. |
 | T12 | `theory-adversarial-pool` | Evaluate robustness to adversarially constructed opponent pools. |
 
-## Development and model selection
+## Pilot studies · Selecting the training harness
 
-Development, tuning, and evaluation use disjoint seeds. The `pilot` group comprises three independent short studies in Leduc poker and Goofspiel(4).
+We ran three short studies in Leduc poker and Goofspiel(4) to select a training harness for CoDA-R. The formal neural experiments use this harness as the starting point for method-specific tuning. We reserved seeds 910–912 for development and excluded pilot results from the formal evaluation.
 
 | Experiment | Objective |
 |---|---|
 | P1 · Stability near equilibrium | Evaluate the sensitivity of policy stability to PPO settings from a common near-equilibrium policy. |
 | P2 · Random initialization | Compare early learning across self-play methods and regularization schedules. |
-| P3 · Opponent pools | Assess the effects of probing, loss estimation, opponent generation, and pool management on CoDA-R. |
+| P3 · Opponent pools | Compare probing, loss estimation, and opponent generation schemes. Test how retaining historical snapshots interacts with the probe budget. |
+
+Formal CoDA-R uses P3 arm A (`no snapshots`). It keeps historical learner snapshots out of the opponent pool and spends 64 games per rollout on seat-swapped probes when the pool is nonempty. The original reference arm, `P3 full`, retains two snapshots.
+
+[Code](experiment/experiments/pilot.py) · [Report](results/pilot/summary.md) · [Per-seed metrics](results/pilot/records.json) · [Complete data and model weights](results/pilot/pilot.zip)
+
+## Formal tuning and reference curves
+
+Tuning and formal evaluation use disjoint seeds.
+
+| Experiment | Objective |
+|---|---|
 | `tune-a` · Baseline tuning | Select hyperparameters for the four PPO self-play methods, PSRO, and NFSP. |
 | `tune-b` · Pool methods | Select hyperparameters for Uniform FSP, PFSP, and CoDA-R. |
 | `references` · Reference curves | Compute tabular CFR+ exploitability curves in the three main games. |
@@ -124,19 +135,23 @@ cmd /c "call ""<VS install dir>\VC\Auxiliary\Build\vcvars64.bat"" && python -m p
 
 | Experiment group | Command |
 |---|---|
-| Pilot studies P1–P3 | `python -m experiment pilot --workers 24 --resume` |
+| Reproduce pilot studies P1–P3 separately | `python -m experiment pilot --workers 24 --resume` |
 | Formal experiments, including checks, tuning, T9, and large-game evaluation | `python -m experiment formal --workers 24 --resume` |
 | All matrix-game experiments T1–T12 | `python -m experiment theory --workers 24 --resume` |
 | Experiment registry and dependencies | `python -m experiment --list` |
 | Saved pilot progress and estimated time remaining | `python -m experiment pilot --status --workers 24` |
 | Tables and figures | `python -m analysis` |
 
-`--workers` sets the number of parallel processes. `--resume` skips completed jobs and restarts interrupted or failed jobs. Omitting it resets the experiment ledger. The terminal displays progress and estimated time remaining for the current experiment, each stage, and active jobs. `--no-progress` enables plain logs.
+`formal` uses the selected training harness directly. Running the pilot is optional. To rebuild the pilot tables from the published data, extract `results/pilot/pilot.zip` into an empty directory and run `python -m experiment pilot --output-root <extraction-directory> --resume`.
+
+`--workers` sets the number of parallel processes. The terminal displays progress and estimated time remaining for the current experiment, each stage, and active jobs. `--no-progress` enables plain logs.
+
+`--resume` reuses completed jobs by name and configuration and runs new, interrupted, or failed jobs. Omitting it resets the experiment ledger. Resume skips source and dependency version checks. Use separate `--output-root` directories to compare implementations under identical settings.
 
 ### Outputs
 
 - `experiment/outputs-v2/<experiment>/summary.md` contains the experiment report. `cells.jsonl` records job status.
-- `analysis/outputs-v2/` contains tables and figures. Custom data directories require the same `--output-root` for experiments and analysis.
+- `analysis/outputs-v2/` contains tables and figures. With the default paths, analysis can also read retained T1–T8 and T10–T12 results from `experiment/outputs/` when the corresponding new directory is absent. For a custom data directory, pass the same `--output-root` to both commands.
 - `--smoke` runs a reduced-budget workflow check and writes to `.tmp/experiment-smoke-v2/`.
 
 ### Tests

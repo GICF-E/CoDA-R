@@ -18,7 +18,7 @@ CoDA-R 是面向双人零和博弈的正则化自博弈算法。训练过程中�
 | `diag-tail` 训练末段退化 | 在 R-NaD-PPO 和 CoDA-R 上改变熵系数与学习率日程，量化两者对可利用度回升的影响。 |
 | `ablations` 组件消融 | 在相同训练配置下逐项修改 CoDA-R，估计各组件对策略质量和漏洞发现延迟的贡献。 |
 
-主实验另设无 oracle 和精确最佳应对（exact BR）对照，用于分离对手生成机制与对手选择规则的影响。精确最佳应对需要额外计算，单独列示。
+无 oracle 对照沿用 CoDA-R 选出的训练参数，始终在空池下自博弈。精确最佳应对（exact BR）对照用于评估对手生成强度的影响，需要额外计算，单独列示。
 
 <details>
 <summary>消融实验 A1–A11</summary>
@@ -33,7 +33,7 @@ CoDA-R 是面向双人零和博弈的正则化自博弈算法。训练过程中�
 | A6 | 镜像策略刷新 | 分析自博弈对手更新频率的影响。 |
 | A7 | 冻结对手权重 | 评估及时调整训练权重的贡献。 |
 | A8 | 近端正则化 | 比较不同正则化形式下的策略质量。 |
-| A9 | 对手池构成 | 评估池容量和历史策略保留数量的影响。 |
+| A9 | 对手池构成 | 评估池容量以及额外保留 2 或 4 个历史快照的影响。 |
 | A10 | 训练权重归一化 | 区分相对权重分配与总权重变化的作用。 |
 | A11 | 同配置 PFSP | 固定其余训练设置，直接比较 CoDA-R 与 PFSP 的对手选择规则。 |
 
@@ -80,15 +80,26 @@ CoDA-R 是面向双人零和博弈的正则化自博弈算法。训练过程中�
 | T11 | `theory-oracle-rate` | 测量持续引入精确或近似最佳应对对收敛速度的影响。 |
 | T12 | `theory-adversarial-pool` | 评估不同对手选择规则对恶意构造的对手池的鲁棒性。 |
 
-## 开发实验与模型选择
+## Pilot · 训练配置选择
 
-开发、调参和正式评估使用互不重叠的随机种子。`pilot` 包含三个独立的短程实验，均在 Leduc Poker 和 Goofspiel(4) 上进行。
+我们在 Leduc Poker 和 Goofspiel(4) 上开展三组短程实验，从候选方案中选出适合 CoDA-R 的训练配置（training harness）。后续神经网络实验以这套配置为基础，再按方法调参。Pilot 使用独立的开发种子 910–912，结果仅用于配置选择，不计入正式评估。
 
 | 实验 | 目的 |
 |---|---|
 | P1 近均衡稳定性 | 从共同的近均衡策略出发，评估 PPO 训练设置对策略稳定性的影响。 |
 | P2 随机初始化 | 比较不同自博弈方法及正则化方案的早期学习表现。 |
-| P3 对手池 | 评估探测、败率估计、对手生成与池管理方案对 CoDA-R 的影响。 |
+| P3 对手池 | 比较探测、败率估计和对手生成方案，检验历史快照与探测预算的交互作用。 |
+
+正式 CoDA-R 采用 P3 的 A 组（`no snapshots`）。对手池不保留主网络的历史快照，池非空时每批用 64 局换座探测。报告中的 `P3 full` 是保留两个快照的原始参照组。
+
+[实验代码](experiment/experiments/pilot.py) · [结果报告](results/pilot/summary.md) · [逐种子指标](results/pilot/records.json) · [完整数据与模型权重](results/pilot/pilot.zip)
+
+## 正式调参与参考曲线
+
+调参与正式评估使用互不重叠的随机种子。
+
+| 实验 | 目的 |
+|---|---|
 | `tune-a` 基线调参 | 为四种 PPO 自博弈方法、PSRO 和 NFSP 选择超参数。 |
 | `tune-b` 对手池方法调参 | 为 Uniform FSP、PFSP 和 CoDA-R 选择超参数。 |
 | `references` 参考曲线 | 在三个主实验博弈上计算表格 CFR+ 的可利用度曲线。 |
@@ -124,19 +135,23 @@ cmd /c "call ""<VS 安装目录>\VC\Auxiliary\Build\vcvars64.bat"" && python -m 
 
 | 实验组 | 命令 |
 |---|---|
-| 开发实验 P1–P3 | `python -m experiment pilot --workers 24 --resume` |
+| 单独复现 Pilot P1–P3 | `python -m experiment pilot --workers 24 --resume` |
 | 正式实验，含预检、调参、T9 和规模评估 | `python -m experiment formal --workers 24 --resume` |
 | 全部矩阵博弈实验 T1–T12 | `python -m experiment theory --workers 24 --resume` |
 | 实验清单与依赖 | `python -m experiment --list` |
 | 开发实验进度与预计剩余时间 | `python -m experiment pilot --status --workers 24` |
 | 汇总表与论文图表 | `python -m analysis` |
 
-`--workers` 指定并行进程数。`--resume` 跳过已完成任务，重新执行中断或失败的任务。省略该选项会重置对应实验的任务记录。终端显示当前实验、各阶段及运行中任务的进度和预计剩余时间，`--no-progress` 切换为普通日志。
+`formal` 直接使用选定的训练配置，无需先运行 Pilot。若只想从已发布的数据重建 Pilot 表格，将 `results/pilot/pilot.zip` 解压到空目录，再运行 `python -m experiment pilot --output-root <解压目录> --resume`。
+
+`--workers` 指定并行进程数。终端显示当前实验、各阶段及运行中任务的进度和预计剩余时间，`--no-progress` 切换为普通日志。
+
+`--resume` 按任务名和配置复用已完成的结果，补跑新增、中断或失败的任务。省略该选项会重置对应实验的任务记录。续跑不检查源码或依赖版本。若要用相同配置比较不同实现，请用 `--output-root` 分开保存结果。
 
 ### 输出
 
 - `experiment/outputs-v2/<实验名>/summary.md` 保存实验报告，`cells.jsonl` 记录各任务状态。
-- `analysis/outputs-v2/` 保存分析表和图件。使用自定义数据目录时，实验和分析命令需指定相同的 `--output-root`。
+- `analysis/outputs-v2/` 保存分析表和图件。默认路径下，若某项理论实验尚无新版目录，分析程序可从 `experiment/outputs/` 读取保留的 T1–T8、T10–T12 结果。使用自定义目录时，实验和分析命令需指定相同的 `--output-root`。
 - `--smoke` 采用缩减预算验证流程，结果独立写入 `.tmp/experiment-smoke-v2/`。
 
 ### 测试

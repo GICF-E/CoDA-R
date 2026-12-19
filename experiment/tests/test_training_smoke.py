@@ -21,11 +21,22 @@ def test_coda_r_run_stops_exactly_at_budget_and_inserts_oracles(tmp_path: Path):
     summary = run_training(cfg, tmp_path)
     assert summary["games"] == cfg.budget
     assert summary["n_oracles"] >= 1
+    history = load_jsonl(tmp_path / "rollouts.jsonl")[1:]
+    assert history[0]["probe_games"] == 0
+    assert any(row["probe_games"] == cfg.probe_games for row in history)
+    assert all(m.startswith("oracle_") for row in history for m in row.get("pool_ids", []))
     evals = _evals(tmp_path)
     assert evals[0]["games"] == 0 and evals[-1]["games"] == cfg.budget
     assert all(np.isfinite(h["exploitability"]) for h in evals)
     assert any("mix_average_expl" in h for h in load_jsonl(tmp_path / "rollouts.jsonl"))
     assert (tmp_path / "oracles.jsonl").is_file()
+
+
+def test_no_oracle_control_uses_whole_budget_for_self_play(tmp_path: Path):
+    cfg = build_config("coda_r_no_oracle", "kuhn_poker", 0, 4_000_000, {}).shrunk()
+    summary = run_training(cfg, tmp_path)
+    assert summary["breakdown"] == {"learner": cfg.budget}
+    assert all(not row.get("pool_ids") for row in load_jsonl(tmp_path / "rollouts.jsonl"))
 
 
 def test_exact_estimator_and_post_paths(tmp_path: Path):

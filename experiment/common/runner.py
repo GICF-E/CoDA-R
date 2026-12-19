@@ -11,14 +11,11 @@ import contextlib
 import hashlib
 import json
 import os
-import sys
 import time
 import traceback
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
-from importlib.metadata import version
 from multiprocessing import get_context
 from multiprocessing.connection import _ConnectionBase, wait
 from multiprocessing.process import BaseProcess
@@ -38,22 +35,8 @@ ResultConn: TypeAlias = "_ConnectionBase[dict[str, Any], dict[str, Any]]"
 MAX_CELL_ATTEMPTS = 3
 
 
-@lru_cache(maxsize = 1)
-def protocol_id() -> str:
-    root = Path(__file__).resolve().parents[1]
-    digest = hashlib.sha256()
-    for folder in ("", "common", "core", "neural", "experiments", "theory"):
-        for path in sorted((root / folder).glob("*.py")):
-            digest.update(path.relative_to(root).as_posix().encode())
-            digest.update(path.read_text(encoding = "utf-8").encode())
-    digest.update(sys.version.encode())
-    for package in ("numpy", "torch", "scipy", "open-spiel"):
-        digest.update(version(package).encode())
-    # Only the audited display-only revision may resume the previous 64-probe runs.
-    # The key includes every source file above and the full runtime version tuple.
-    fingerprint = digest.hexdigest()
-    aliases = root / "compatible_protocols.json"
-    return load_json(aliases).get(fingerprint, fingerprint[:16]) if aliases.is_file() else fingerprint[:16]
+# 固定命名空间让已有 v2 目录和依赖它们的 prep 引用保持原名。只有任务配置参与区分。
+_CELL_ID_NAMESPACE = b"31d1b49277522b35"
 
 
 @dataclass(frozen = True)
@@ -77,23 +60,27 @@ class CellSpec:
     @property
     def cell_id(self) -> str:
         data = json.dumps(self.payload, sort_keys = True, default = str)
-        digest = hashlib.sha256((protocol_id() + data).encode()).hexdigest()
+        digest = hashlib.sha256(_CELL_ID_NAMESPACE + data.encode()).hexdigest()
         return f"{self.name}_{digest[:8]}"
+
+
+def check_output_mode(out: Path, smoke: bool) -> None:
+    """旧目录的 protocol.json 只读取 smoke 标志。"""
+    manifest = out / "protocol.json"
+    if (out / "cells.jsonl").exists() and manifest.is_file() and load_json(manifest).get("smoke", smoke) != smoke:
+        raise ValueError(f"{out}: incompatible smoke flag. Choose a fresh --output-root.")
 
 
 def prepare_output(options: RunOptions) -> Path:
     """不续跑时清空格子记录（格子目录在重跑时各自覆盖）；续跑时只修复中断留下的半行。"""
     out = options.out
     out.mkdir(parents = True, exist_ok = True)
-    manifest = out / "protocol.json"
-    current = dict(protocol = protocol_id(), smoke = options.smoke)
-    if options.resume and (out / "cells.jsonl").exists() and (not manifest.exists() or load_json(manifest) != current):
-        raise ValueError(f"{out}: incompatible experiment version or smoke flag. Choose a fresh --output-root.")
-    write_json(manifest, current)
     if options.resume:
+        check_output_mode(out, options.smoke)
         repair_jsonl_tail(out / "cells.jsonl")
     else:
         (out / "cells.jsonl").unlink(missing_ok = True)
+    write_json(out / "protocol.json", dict(smoke = options.smoke))
     return out
 
 

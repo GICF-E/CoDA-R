@@ -26,8 +26,8 @@ def test_progress_resumes_all_pilot_phases_before_prep():
     p.plan(bases, history)
     p.start(cells[1].cell_id, SimpleNamespace(value = 16384))
     rows = p.lines(105, 32)
-    assert "7/246" in rows[1] and "3.0%" in rows[1]
-    assert "6/6" in rows[2] and "1/66" in rows[3] and "0/72" in rows[4] and "0/102" in rows[5]
+    assert "7/252" in rows[1] and "3.0%" in rows[1]
+    assert "6/6" in rows[2] and "1/66" in rows[3] and "0/72" in rows[4] and "0/108" in rows[5]
     assert "16384/32768 games" in rows[-1] and "P1 unit variance" in rows[-1]
     assert "finish ~" in rows[0] and "--:--:--" not in rows[1]
 

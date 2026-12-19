@@ -1,16 +1,20 @@
-"""读取 experiment/outputs 下各实验的结果；同一实验在一次运行里只读一次。"""
+"""读取正式实验输出和保留的矩阵博弈结果；同一实验在一次运行里只读一次。"""
 from __future__ import annotations
 
+import json
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from experiment.common.io_util import OUTPUT_ROOT, load_json, load_jsonl
+from experiment.common.io_util import OUTPUT_ROOT, load_json, load_jsonl, log
 from experiment.common.runner import done_records, latest_records
 from experiment.experiments.report import CellResult, load_results
+from experiment.theory.experiments import TITLES, cells
 
 TheoryCell = tuple[dict[str, Any], list[dict[str, Any]]]
+RETAINED_THEORY = set(TITLES) - {"theory-sampling"}
 
 
 def method_key(r: CellResult) -> str:
@@ -55,7 +59,18 @@ class Outputs:
         """理论实验：(payload, 逐 seed 的运行记录) 的列表。"""
         if exp_id not in self._theory:
             out = self.root / exp_id
-            records = done_records(latest_records(out)) if self.has(exp_id) else []
+            # Never mix roots within a study or reach outside an explicit custom data directory.
+            legacy = OUTPUT_ROOT.parent / "outputs" / exp_id
+            if (self.root.resolve() == OUTPUT_ROOT.resolve() and exp_id in RETAINED_THEORY
+                    and not out.exists() and (legacy / "cells.jsonl").is_file()):
+                records = done_records(latest_records(legacy))
+                expected = Counter(json.dumps(s.payload, sort_keys = True) for s in cells(exp_id, False))
+                if Counter(json.dumps(r["payload"], sort_keys = True) for r in records) != expected:
+                    raise ValueError(f"{legacy}: incomplete or mismatched matrix-game grid")
+                out = legacy
+                log(f"{exp_id}: using retained results from {out}")
+            else:
+                records = done_records(latest_records(out)) if self.has(exp_id) else []
             self._theory[exp_id] = [(r["payload"], load_json(out / r["cell_id"] / "summary.json")["runs"]) for r in records]
         return self._theory[exp_id]
 

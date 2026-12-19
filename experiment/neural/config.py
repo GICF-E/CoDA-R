@@ -65,7 +65,7 @@ class RunConfig:
     hedge_beta: float = 1.0
     pool_capacity: int = 8
     protect_recent: int = 2
-    snapshots_keep: int = 2
+    snapshots_keep: int = 0  # CoDA-R 仅保留 oracle 或实验指定的外部对手，镜像独立于对手池
     sampling_base: str = "dual"
     detection: str = "probe"
     eps: float = 0.05
@@ -121,6 +121,8 @@ class RunConfig:
     checkpoint_fractions: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
+        if not 0 <= self.snapshots_keep <= self.pool_capacity:
+            raise ValueError("snapshot count must fit in the pool")
         if min(self.budget, self.games_per_rollout, self.outer_rollouts, self.epochs, self.batch_size, self.pool_capacity) <= 0:
             raise ValueError("budgets, capacity and update counts must be positive")
         if self.oracle_rollouts <= 0 or self.oracle_match_games <= 0 or self.meta_games <= 0 or self.oracle_cooldown_rollouts < 0:

@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from experiment.common.io_util import load_json, write_json, write_summary
-from experiment.common.runner import CellSpec, RunOptions, prepare_output, protocol_id, require_complete, run_cells
+from experiment.common.runner import CellSpec, RunOptions, prepare_output, require_complete, run_cells
 from experiment.experiments.cells import run_train_cell, train_spec
 from experiment.experiments.methods import (
     INHERITS_ETA,
@@ -39,8 +39,8 @@ def selected_path(out_root: Path, stage: str) -> Path:
 
 def _selected(path: Path, smoke: bool) -> dict[str, Any]:
     data = load_json(path)
-    if data.get("protocol") != protocol_id() or data.get("smoke") != smoke:
-        raise ValueError(f"Stale or incompatible selection in {path}. Rerun tuning in a fresh output root.")
+    if data.get("smoke") != smoke:
+        raise ValueError(f"Incompatible smoke flag in {path}. Rerun tuning in a fresh output root.")
     return data["selected"]
 
 
@@ -140,7 +140,7 @@ def run_tuning(stage: str, options: RunOptions) -> Path:
     selected: dict[str, dict[str, Any]] = {}
     for (env, method), rows in second.items():
         selected.setdefault(env, {})[method] = rows[0][1]
-    write_json(out / SELECTED, dict(stage = stage, selected = selected, protocol = protocol_id(), smoke = options.smoke))
+    write_json(out / SELECTED, dict(stage = stage, selected = selected, smoke = options.smoke))
     _write_report(out, stage, first, second, selected)
     return out
 

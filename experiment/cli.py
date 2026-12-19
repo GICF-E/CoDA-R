@@ -7,9 +7,9 @@ from pathlib import Path
 
 import torch
 
-from experiment.common.io_util import OUTPUT_ROOT, SMOKE_ROOT, load_json, log
+from experiment.common.io_util import OUTPUT_ROOT, SMOKE_ROOT, log
 from experiment.common.progress import Progress
-from experiment.common.runner import RunOptions, cell_status, latest_records, protocol_id
+from experiment.common.runner import RunOptions, cell_status, check_output_mode, latest_records
 from experiment.experiments import pilot
 from experiment.registry import BY_ID, EXPERIMENTS, GROUPS, expand
 
@@ -50,10 +50,10 @@ def main() -> None:
     if args.status:
         if args.exp == "pilot":
             out = root / "pilot"
-            manifest = out / "protocol.json"
-            if (out / "cells.jsonl").exists() and (
-                    not manifest.exists() or load_json(manifest) != dict(protocol = protocol_id(), smoke = args.smoke)):
-                parser.error(f"{out}: incompatible experiment version or smoke flag")
+            try:
+                check_output_mode(out, args.smoke)
+            except ValueError as exc:
+                parser.error(str(exc))
             bases, cells = pilot.specs(args.smoke)
             progress = Progress("pilot", args.workers)
             records = latest_records(out)

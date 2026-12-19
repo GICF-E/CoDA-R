@@ -86,6 +86,8 @@ def _distilled(game: Any, table: Table, seed: int, hidden: int, steps: int) -> t
 def _rule_config(rule: str, env: str, seed: int, budget: int, selected: dict[str, Any], label: str, **extra: Any) -> RunConfig:
     """调参选出的方法直接用自己的配置；移动锚沿用 CoDA-R 的配置只换规则；Hedge、固定比例与无池对照沿用 R-NaD-PPO 的 eta 与熵终值。"""
     extra.setdefault("evaluate_mixtures", False)
+    # M1 and M3 compare selection rules on the same injected opponents.
+    extra.setdefault("snapshots_keep", 0)
     if rule in ("coda_r", "pfsp", "ufsp"):
         return build_config(rule, env, seed, budget, selected[rule], label = label, **extra)
     if rule == "moving_anchor":
@@ -249,10 +251,10 @@ def run_vuln_repair(options: RunOptions) -> Path:
     lines += ["", "延迟只对发生事件的样本汇总。未确认压制的分支不重置，未在恢复窗口内检出的事件单列。", "",
               f"t_fix / t_fix_after_reset：A 的真实败率连续 3 个 rollout 不超过 0.52 所需的 rollout 数；"
               "reweight_delay：重置后 A 的训练系数回到重置前峰值的一半所需的 rollout 数；"
-              f"idle_field：真实败率不超过 {0.5 + IDLE_TOL:g} 的成员（含打平的快照）占训练场质量的比例；"
+              f"idle_field：真实败率不超过 {0.5 + IDLE_TOL:g} 的成员占训练场质量的比例；"
               "decoy_field：诱饵持有的平均训练系数。", ""]
     notes = [f"base 为 R-NaD-PPO 训练 {BASE_BUDGET} 局；攻击者 A 为 base 的全树精确 BR；{N_DECOYS} 个随机网络诱饵；"
-             "池沿用主协议（保留 2 个快照），只关掉 oracle。",
+             "各规则共享注入的对手，后续不添加快照或新 oracle。",
              f"真实败率连续 3 + T（T 取 {list(SUPPRESSION_ROLLOUTS)}）轮不超过 0.5 后重置。最多等待 128 + T 轮，恢复统计只取重置后的 {RECOVERY_ROLLOUTS} 轮。",
              "移动锚沿用 CoDA-R 的配置只换规则；Hedge 与固定比例沿用 R-NaD-PPO 的 eta 与熵终值，自博弈份额 0.5，不调参。"]
     write_grid_report(out, "vuln-repair：漏洞注入与重开", notes, results, len(branches), extra_lines = lines)
@@ -504,7 +506,7 @@ def run_hidden_hole(options: RunOptions) -> Path:
     prep_summaries = [(str(spec.payload["env"]), load_json(out / spec.cell_id / "holes.json")) for spec in preps]
     notes = [f"底座为 CFR+ {HOLE_CFR_ITERATIONS} 次迭代的平均策略，蒸馏进与 learner 同宽的网络；每档最多 {HOLE_SIZE} 个漏洞信息集，"
              f"要求 latest 自己的到达概率 >= {HOLE_OWN_MIN:g}、每次到达至少损失 {HOLE_REGRET_MIN:g}（归一化得分）。",
-             "池里只有受损网络的精确 BR 攻击者；池沿用主协议（保留 2 个快照），只关掉 oracle；无池对照只记录败率，不抽攻击者。",
+             "池里只有受损网络的精确 BR 攻击者，后续不添加快照或新 oracle。无池对照只记录败率，不抽攻击者。",
              f"每个分支训练 {HOLE_ROLLOUTS} 个 rollout。"]
     lines = _hole_lines(results, prep_summaries, 8 if options.smoke else HOLE_ROLLOUTS)
     write_grid_report(out, "hidden-hole：自博弈到达概率受控的隐藏漏洞", notes, results, len(branches), extra_lines = lines)

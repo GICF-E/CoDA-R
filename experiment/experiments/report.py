@@ -190,7 +190,9 @@ def metric_table(groups: dict[Any, list[CellResult]], key: str = "exploitability
             values = [per_seed[s][metric] for s in sorted(per_seed)]
             row[metric] = dict(values = values, ci = bootstrap_iqm(values))
         diag = [diagnostics(c) for c in cells]
-        row["diagnostics"] = {k: float(np.nanmean([d[k] for d in diag])) if any(np.isfinite(d[k]) for d in diag) else float("nan") for k in diag[0]}
+        # Missing diagnostics (e.g. pool statistics for self-play) are JSON null.
+        row["diagnostics"] = {k: float(np.nanmean([d[k] for d in diag])) if any(np.isfinite(d[k]) for d in diag) else None
+                              for k in diag[0]}
         rows.append(row)
     return rows
 
@@ -227,6 +229,10 @@ def paired_table(groups: dict[Any, list[CellResult]], pairs: list[Pair]) -> list
 
 
 def _table_lines(rows: list[dict[str, Any]], title: str) -> list[str]:
+    def display(row: dict[str, Any]) -> dict[str, str]:
+        return {k: "—" if v is None else format(v, ".0f" if k in ("holes", "holes_missed") else ".3g")
+                for k, v in row["diagnostics"].items()}
+
     lines = [f"## {title}", "", "| Environment | Method | Deploy | n | tail_mean | tail_worst | at_budget | auc |",
              "|---|---|---|---:|---|---|---|---|"]
     for row in rows:
@@ -235,16 +241,17 @@ def _table_lines(rows: list[dict[str, Any]], title: str) -> list[str]:
     lines += ["", "诊断（逐格均值再平均）：", "", "| Environment | Method | pool_mass | 池采样份额 | 无梯度份额 | ESS | 末段熵 | oracle 占比 | learner 占比 | 漏洞 (漏检) |",
               "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     for row in rows:
-        d = row["diagnostics"]
-        lines.append(f"| {row['environment']} | {row['method']} | {d['pool_mass']:.3g} | {d['pool_sample_share']:.3g} | "
-                     f"{d['no_gradient_share']:.3g} | {d['ess_fraction']:.3g} | {d['tail_entropy']:.3g} | {d['oracle_share']:.3g} | "
-                     f"{d['learner_share']:.3g} | {d['holes']:.0f} ({d['holes_missed']:.0f}) |")
-    lines += ["", "训练前估计与同一策略的全树真值对照。无真值或分母为零时记为 nan。", "",
+        d = display(row)
+        lines.append(f"| {row['environment']} | {row['method']} | {d['pool_mass']} | {d['pool_sample_share']} | "
+                     f"{d['no_gradient_share']} | {d['ess_fraction']} | {d['tail_entropy']} | {d['oracle_share']} | "
+                     f"{d['learner_share']} | {d['holes']} ({d['holes_missed']}) |")
+    lines += ["", "训练前估计与同一策略的全树真值对照。无真值或分母为零时记为 —。", "",
               "| Environment | Method | probe share | MAE | field L1 | precision | recall | update KL | clip |",
               "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for row in rows:
         keys = ("probe_share", "loss_mae", "projection_l1", "precision", "recall", "update_kl", "clip_fraction")
-        values = " | ".join(f"{row['diagnostics'][k]:.3g}" for k in keys)
+        d = display(row)
+        values = " | ".join(d[k] for k in keys)
         lines.append(f"| {row['environment']} | {row['method']} | {values} |")
     return lines + [""]
 
@@ -292,7 +299,8 @@ def plot_curves(out: Path, groups: dict[Any, list[CellResult]], key: str, ylabel
 
 
 def write_grid_report(out: Path, title: str, notes: list[str], results: list[CellResult], expected: int,
-                      pairs: list[Pair] | None = None, extra_lines: list[str] | None = None) -> dict[str, Any]:
+                      pairs: list[Pair] | None = None, extra_lines: list[str] | None = None, *,
+                      plots: bool = True) -> dict[str, Any]:
     groups = group(results)
     table = metric_table(groups)
     single = [r for r in table if r["deployment"] != "mixture"]
@@ -317,6 +325,7 @@ def write_grid_report(out: Path, title: str, notes: list[str], results: list[Cel
               f"{bound['bound_above_truth']}（期望约 5% 以内）；下界为正（给出非平凡证据）的次数 {bound['informative']}。", ""]
     lines += extra_lines or []
     write_summary(out, "\n".join(lines))
-    plot_curves(out, groups, "exploitability", "exploitability (seed mean + 95% CI)", log_y = True)
-    plot_curves(out, groups, "entropy", "policy entropy on the training field")
+    if plots:
+        plot_curves(out, groups, "exploitability", "exploitability (seed mean + 95% CI)", log_y = True)
+        plot_curves(out, groups, "entropy", "policy entropy on the training field")
     return payload
