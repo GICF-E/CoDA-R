@@ -1,26 +1,38 @@
-\documentclass{article} % For LaTeX2e
-\usepackage{iclr2027_conference,times}
+\documentclass{article}
+
+% Recommended, but optional, packages from the official ICML example paper
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+% float must precede hyperref and algorithm (loaded by icml2027) must follow it, otherwise anchors collide
+\usepackage{float}
+\usepackage{hyperref}
+% Attempt to make hyperref and algorithmic work together better
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+% Submission version: anonymous, with line numbers and the "Under review" notice.
+% Use \usepackage[accepted]{icml2027} for the camera-ready version and [preprint] for arXiv.
+\usepackage{icml2027}
 % T1 encoding is needed for accented author names in the bibliography (e.g., \k{e})
 \usepackage[T1]{fontenc}
 
-% Line numbers on the left are required by the ICLR submission style (reviewers cite them)
-% and disappear automatically under \iclrfinalcopy. To hide them temporarily while editing,
+% Line numbers on the left are required by the ICML submission style (reviewers cite them)
+% and disappear automatically under [accepted]. To hide them temporarily while editing,
 % uncomment the next line, and remember to comment it out again before submission.
-% \renewcommand{\iclrruler}[1]{}
+% \renewcommand{\icmlruler}[1]{}
 
 \usepackage{amsmath,amssymb,amsthm,mathtools,bm}
-\usepackage{booktabs}
 \usepackage{multirow}
-\usepackage{graphicx}
 \usepackage{xcolor}
-\usepackage{float}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta}
-\usepackage{algorithm}
-\usepackage[noend]{algpseudocode}
-% Appendix floats use [!htbp] so that LaTeX fills pages itself; \FloatBarrier at section boundaries
-% keeps floats from drifting into the next section and avoids the blank pages caused by [H]
-\usepackage[section]{placeins}
+% algorithmic (loaded by icml2027) prints comments in braces; right-align them behind a triangle instead
+\renewcommand{\algorithmiccomment}[1]{\hfill$\triangleright$~#1}
+% Appendix floats use [!htbp] so that LaTeX fills pages itself; \FloatBarrier before each appendix section
+% keeps floats from drifting into the next section and avoids the blank pages caused by [H].
+% The [section] option is not used because it would also flush the two-column main body at every section.
+\usepackage{placeins}
 \renewcommand{\bottomfraction}{0.8}
 \renewcommand{\floatpagefraction}{0.85}
 \setcounter{topnumber}{4}
@@ -32,10 +44,6 @@
 \setlength{\@fpsep}{\floatsep}
 \setlength{\@fpbot}{0pt plus 1fil}
 \makeatother
-
-% hyperref must come after float-related packages to avoid duplicate anchors
-\usepackage{hyperref}
-\usepackage{url}
 
 % -------- theorem environments --------
 \theoremstyle{plain}
@@ -87,16 +95,30 @@
 \newcommand{\ovSelfPlay}{self-play}
 \newcommand{\ovThreshold}{threshold}
 
-\title{Coupled Dual-Adversarial Regularized Self-Play}
+% Running head on every page after the first
+\icmltitlerunning{Coupled Dual-Adversarial Regularized Self-Play}
 
-% Authors must not appear in the submitted version. They are hidden
-% as long as the \iclrfinalcopy macro below remains commented out.
-\author{Anonymous Authors}
-
-%\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
 \begin{document}
 
-\maketitle
+\twocolumn[
+  \icmltitle{Coupled Dual-Adversarial Regularized Self-Play}
+
+  % The style prints "Anonymous Authors" in place of this list unless [accepted] or [preprint] is given
+  \begin{icmlauthorlist}
+    \icmlauthor{Anonymous Author}{anon}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{anon}{Anonymous Institution, Anonymous City, Anonymous Country}
+  \icmlcorrespondingauthor{Anonymous Author}{anon.email@domain.com}
+
+  % Used only for the PDF metadata
+  \icmlkeywords{Self-Play, Two-Player Zero-Sum Games, Nash Equilibrium, Last-Iterate Convergence, Reinforcement Learning}
+
+  \vskip 0.3in
+]
+
+% Required by the style even without a special notice: prints the affiliation footnote and the review notice
+\printAffiliationsAndNotice{}
 
 \begin{abstract}
 Self-play for two-player zero-sum games can cycle when strategies beat one another in a rock--paper--scissors pattern. Regularized self-play removes the cycles and trains a single network, but that network only plays itself and cannot learn from external opponents; population methods train against a pool of opponents, but guarantee convergence only for a mixture over the pool. We propose Coupled Dual-Adversarial Regularized self-play (CoDA-R), which trains one network against itself and an open opponent pool. Before each regularized policy update, a closed-form rule assigns training weight only to pool opponents that currently beat the network, in proportion to their lead. For the exact algorithm, we prove that the trained policy itself converges to a Nash equilibrium however opponents enter or leave the pool, and that an approximate best response in the pool guarantees per-step progress proportional to the squared exploitability. We implement CoDA-R on proximal policy optimization (PPO) and compare it at a matched budget with equally tuned baselines across five imperfect-information games. Among single networks, CoDA-R outperforms prioritized fictitious self-play (PFSP) on all five games, cuts exploitability below regularized self-play by 73\% on Goofspiel and 36\% on Leduc poker, and achieves or ties for the lowest exploitability on four games, placing second on Liar's Dice. Controlled experiments show that the pool repairs vulnerabilities rarely reached by self-play and prevents a near-equilibrium network from drifting.
@@ -110,14 +132,14 @@ Two-player zero-sum games model adversarial decision making in board games, poke
 
 Self-play has a well-known failure mode. Real games contain nontransitive cycles~\citep{czarnecki2020spinning}, and naive self-play, which updates only against the current policy, chases them without converging~\citep{balduzzi2018mechanics,balduzzi2019openended}. \emph{Regularized self-play}, such as Regularized Nash Dynamics (R-NaD) and Magnetic Mirror Descent (MMD), penalizes the distance to a periodically moved reference policy. This turns cycling into convergence of the single network being trained~\citep{perolat2021rnad,perolat2022stratego,sokota2023mmd}. However, that network only plays itself, so scripted opponents, earlier snapshots, and \emph{exploiters} (opponents trained to beat the current policy) cannot be used, and vulnerabilities off the self-play trajectory go unrepaired~\citep{openai2019dota,bansal2018emergent}. \emph{Population methods}, such as Double Oracle, Policy-Space Response Oracles (PSRO), prioritized fictitious self-play (PFSP), and league training, train against a pool of such opponents~\citep{mcmahan2003doubleoracle,lanctot2017psro,vinyals2019alphastar}. Their guarantees, where they exist, hold for a mixture over the pool or a separately trained average network rather than for the network being trained, and win-rate weightings such as PFSP have no convergence proof.
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
 \input{figures/overview}
 \end{center}
 \vspace{-4pt}
 \caption{One step of \codar{} (left) and the threshold weight projection at $c=2$ (right).}
 \label{fig:overview}
-\end{figure}
+\end{figure*}
 
 We propose Coupled Dual-Adversarial Regularized self-play (\codar{}), in which one network, the \emph{learner}, trains against itself and an open pool of frozen opponents and converges itself. Each step has two parts (Figure~\ref{fig:overview}). First, a closed-form weight rule assigns positive weight only to pool opponents that currently beat the learner, in proportion to their lead, and leaves the rest to self-play; second, the learner takes a regularized step against itself and the weighted pool. Because the weights maximize the learner's regularized loss, they act as an adversary's dual variable. Computing them requires only the learner's loss rate against each member, estimated from the training games, so any agent that can play the game can join the pool, including scripted bots, agents of other architectures, and exploiters produced by an \emph{oracle}, whereas PSRO requires payoffs between all pairs of members.
 
@@ -147,7 +169,10 @@ In particular, every strategy ties with itself. Strategy quality is measured by 
 \]
 or $R\,\Expl(\bx)\in[0,R/2]$ in native payoff units ($\mathrm{NashConv}/2$). A \emph{Nash strategy} $\xs$ satisfies $\Expl(\xs)=0$; it exists by the minimax theorem~\citep{vonneumann1928}, and
 \begin{equation}
-\xs\ \text{is Nash}\iff {\xs}^\top S\by\le0\ \ \forall \by\in X\iff \by^\top S\xs\ge0\ \ \forall \by\in X .
+\begin{aligned}
+\xs\ \text{is Nash}&\iff {\xs}^\top S\by\le0\ \ \forall \by\in X\\
+&\iff \by^\top S\xs\ge0\ \ \forall \by\in X .
+\end{aligned}
 \label{eq:nash}
 \end{equation}
 
@@ -177,12 +202,12 @@ which makes $\Proj_C$ monotone and nonexpansive~\citep{bauschke2011convex}. The 
 \caption{One step of exact \codar{}.}
 \label{alg:codar}
 \begin{algorithmic}[1]
-\Require learner $\bx_k$, pool $P=\{\by_1,\dots,\by_N\}$, dual strength $c>0$, proximal strength $\eta>0$
-\State $\aug(\bx)\leftarrow\big(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12\big)$ \Comment{loss rates of the learner; self-play ties}
-\State $\bw\leftarrow\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big)$ \Comment{weight rule (dual side)}
-\State Train the learner against itself (coefficient 1) and each $\by_i$ (coefficient $w_i$), with penalty $\tfrac\eta2\|\bx-\bx_k\|^2$ \Comment{policy update (primal side)}
-\State $\bx_k\leftarrow\bx_{k+1}$ \Comment{move the policy anchor}
-\State Optionally call the oracle on $\bx_{k+1}$ and add the returned opponent to $P$
+\REQUIRE learner $\bx_k$, pool $P=\{\by_1,\dots,\by_N\}$, dual strength $c>0$, proximal strength $\eta>0$
+\STATE $\aug(\bx)\leftarrow\big(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12\big)$ \COMMENT{loss rates of the learner; self-play ties}
+\STATE $\bw\leftarrow\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big)$ \COMMENT{weight rule (dual side)}
+\STATE Train the learner against itself (coefficient 1) and each $\by_i$ (coefficient $w_i$), with penalty $\tfrac\eta2\|\bx-\bx_k\|^2$ \COMMENT{policy update (primal side)}
+\STATE $\bx_k\leftarrow\bx_{k+1}$ \COMMENT{move the policy anchor}
+\STATE Optionally call the oracle on $\bx_{k+1}$ and add the returned opponent to $P$
 \end{algorithmic}
 \end{algorithm}
 
@@ -193,7 +218,10 @@ Algorithm~\ref{alg:codar} and Figure~\ref{fig:overview} show one step. The \emph
 
 Self-play is treated as one more opponent, the \emph{self-play arm}. Every strategy ties with itself, so the loss rate of this arm is the constant $\tfrac12$, and the augmented loss vector is $\aug(\bx):=(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12)\in\mathbb R^{N+1}$. Let $\esp:=(0,\dots,0,1)\in\simplex_{N+1}$ denote the weight vector of pure self-play, and let $c>0$ be the \emph{dual strength}, which is held fixed during training. Given a policy $\bx$, the weights are
 \begin{equation}
-\bw(\bx):=\operatorname*{arg\,max}_{\bw\in\simplex_{N+1}}\Big[\bw^\top\aug(\bx)-\frac1{2c}\|\bw-\esp\|^2\Big]=\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big),
+\begin{aligned}
+\bw(\bx)&:=\operatorname*{arg\,max}_{\bw\in\simplex_{N+1}}\Big[\bw^\top\aug(\bx)-\frac1{2c}\|\bw-\esp\|^2\Big]\\
+&=\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big),
+\end{aligned}
 \label{eq:dual}
 \end{equation}
 where the second equality follows from completing the square. The first term in the brackets moves weight toward the opponents against which the learner loses most, and the second pulls the weights back toward pure self-play, more weakly for larger $c$. We call $\esp$ the \emph{dual anchor}, and we write $\bw_P$ for the pool coordinates of $\bw$ (its first $N$ components) and $\wsp$ for the self-play weight.
@@ -205,7 +233,7 @@ By the threshold form of the projection, $w_i=(c\,\ell_i(\bx)-\tau)^+$ for the p
 (a) $\bw(\bx)=\esp$ if and only if $\max_{1\le i\le N}\ell_i(\bx)\le\tfrac12$.\\
 (b) A member holding weight must be currently beating the learner:
 \[
-w_i(\bx)>0\ \Longrightarrow\ \ell_i(\bx)-\tfrac12\ \ge\ \frac{1-\wsp(\bx)+w_i(\bx)}{c}\ >\ 0 .
+w_i(\bx)>0\ \Longrightarrow\ \ell_i(\bx)-\tfrac12\ \ge\ \frac{1-\wsp(\bx)+w_i(\bx)}{c}>0 .
 \]
 (c) If the pool has a single member and $\ell_1(\bx)=\tfrac12+\mu$, then $w_1(\bx)=\operatorname{clip}(\tfrac{c\mu}{2},0,1)$.
 \end{lemma}
@@ -219,7 +247,7 @@ The anchor is placed at $\esp$ because no opponent beats a Nash strategy, making
 
 Fix the previous policy $\bx_k$, which serves as the \emph{policy anchor}, and the \emph{proximal strength} $\eta>0$. Suppose for the moment that the opponents are fixed to a self-play opponent $\bar{\by}$ with coefficient 1 and pool members with weights $\bw$. The policy update minimizes the weighted loss rate plus a proximal penalty,
 \begin{equation}
-f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k\|^2,\qquad \bx\in X .
+f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k\|^2,\quad \bx\in X .
 \label{eq:primal-obj}
 \end{equation}
 With $A:=[S\by_1\cdots S\by_N]\in\mathbb R^{M\times N}$, the gradient of the first two terms is the constant vector $S\bar{\by}+A\bw_P$. Completing the square then gives the minimizer $\Proj_X\big(\bx_k-\tfrac1\eta[S\bar{\by}+A\bw_P]\big)$, a projected step of size $1/\eta$ from $\bx_k$ that lowers the weighted loss rate. The exact algorithm evaluates the opponents at the solution itself, $\bar{\by}=\bx_{k+1}$ and $\bw=\bw(\bx_{k+1})$, so the update is
@@ -228,14 +256,16 @@ With $A:=[S\by_1\cdots S\by_N]\in\mathbb R^{M\times N}$, the gradient of the fir
 \label{eq:primal}
 \end{equation}
 Because $\bx_{k+1}$ appears on both sides, the update is implicit. By the projection inequality, \eqref{eq:primal} is equivalent to the variational inequality
-\begin{equation}
-\big\langle S\bx_{k+1}+A\,\bw(\bx_{k+1})_P+\eta(\bx_{k+1}-\bx_k),\ \bx'-\bx_{k+1}\big\rangle\ \ge\ 0\qquad\forall \bx'\in X ,
+\begin{multline}
+\big\langle S\bx_{k+1}+A\,\bw(\bx_{k+1})_P+\eta(\bx_{k+1}-\bx_k),\ \bx'-\bx_{k+1}\big\rangle\\
+\ge\ 0\qquad\forall \bx'\in X ,
 \label{eq:P}
-\end{equation}
+\end{multline}
 whose three terms are the gradients at $\bx_{k+1}$ of the self-play, pool, and proximal terms in \eqref{eq:primal-obj}. Here $A\,\bw(\bx)_P$ is the gradient of the smooth convex pool penalty $\Psi_P(\bx):=\max_{\bw\in\simplex_{N+1}}[\sum_{i=1}^Nw_i(\ell_i(\bx)-\tfrac12)-\tfrac1{2c}\|\bw-\esp\|^2]$, which vanishes on all Nash strategies, so \eqref{eq:P} is an implicit proximal point step for the monotone operator $S\bx+\nabla\Psi_P(\bx)$ and has a unique solution (Proposition~\ref{prop:unique}, Appendix~\ref{app:unique}). Writing
-\[
-\bv_{k+1}:=\bx_{k+1}+\sum_{i=1}^Nw_i(\bx_{k+1})\,\by_i,\qquad t_k:=2-\wsp(\bx_{k+1})\ \ge\ 1
-\]
+\begin{gather*}
+\bv_{k+1}:=\bx_{k+1}+\sum_{i=1}^Nw_i(\bx_{k+1})\,\by_i,\\
+t_k:=2-\wsp(\bx_{k+1})\ \ge\ 1
+\end{gather*}
 for the combined opponent and its mass, $S\bv_{k+1}$ is the sum of the first two terms of \eqref{eq:P}, so \eqref{eq:P} makes a proximal best response to $\bv_{k+1}$. Evaluating both the self-play opponent and the weights at $\bx_{k+1}$ aligns them in Lemma~\ref{lem:B} (\S\ref{sec:exp-theory}).
 
 \subsection{Self-Play Coefficient and Opponent Sampling}
@@ -257,13 +287,15 @@ This section analyzes the exact algorithm. Every step solves \eqref{eq:P} on the
 
 Fix a step $k$ and abbreviate $\bx:=\bx_{k+1}$, $\bw:=\bw(\bx)$, and $\bv:=\bv_{k+1}$; recall that $\dx_k=\bx_{k+1}-\bx_k$ is the step. Two scalars summarize the pool at $\bx$, the total \emph{pool weight} $a$ and the \emph{pool pressure} $b$:
 \[
-a(\bx):=1-\wsp=\sum_{i=1}^Nw_i,\qquad
+a(\bx):=1-\wsp=\sum_{i=1}^Nw_i,\quad
 b(\bx):=\sum_{i=1}^Nw_i\big(\ell_i(\bx)-\tfrac12\big).
 \]
 The pressure adds up the leads of the pool members, each multiplied by its weight. By Lemma~\ref{lem:dual}(b), every member holding weight has $\ell_i>\tfrac12$, so $b\ge0$. Direct expansion gives two identities:
 \begin{equation}
-\bx^\top S\bv=\underbrace{\bx^\top S\bx}_{=0}+\textstyle\sum_iw_i\,\bx^\top S\by_i=b(\bx),\qquad
-\bw^\top\aug(\bx)=\textstyle\sum_iw_i\ell_i(\bx)+\tfrac12\wsp=b(\bx)+\tfrac12 .
+\begin{aligned}
+\bx^\top S\bv&=\underbrace{\bx^\top S\bx}_{=0}+\textstyle\sum_iw_i\,\bx^\top S\by_i=b(\bx),\\
+\bw^\top\aug(\bx)&=\textstyle\sum_iw_i\ell_i(\bx)+\tfrac12\wsp=b(\bx)+\tfrac12 .
+\end{aligned}
 \label{eq:identities}
 \end{equation}
 
@@ -281,20 +313,21 @@ For any Nash strategy $\xs$, $\eta\,\dx_k^\top(\xs-\bx_{k+1})\ge b(\bx_{k+1})$.
 \begin{theorem}[Energy inequality]
 \label{thm:energy}
 For any step $k$, any pool $P_k$, and any Nash strategy $\xs$,
-\begin{equation}
-\|\bx_{k+1}-\xs\|^2+\|\bx_{k+1}-\bx_k\|^2+\frac{2}{c\eta}\|\bw(\bx_{k+1})-\esp\|^2\ \le\ \|\bx_k-\xs\|^2 .
+\begin{multline}
+\|\bx_{k+1}-\xs\|^2+\|\bx_{k+1}-\bx_k\|^2\\
++\frac{2}{c\eta}\|\bw(\bx_{k+1})-\esp\|^2\ \le\ \|\bx_k-\xs\|^2 .
 \label{eq:energy}
-\end{equation}
+\end{multline}
 \end{theorem}
 The proofs of Lemmas~\ref{lem:A}--\ref{lem:B} and Theorem~\ref{thm:energy} are in Appendix~\ref{app:energy}. The squared distance to a Nash strategy acts as a budget, at most $D^2=2$, from which every step pays for the movement of the policy and the weight held by the pool.
 
 \begin{corollary}[Steps and pool weights are summable]
 \label{cor:sum}
 Telescoping \eqref{eq:energy} over $k<K$,
-\[
-\textstyle\sum_{k<K}\|\dx_k\|^2\le\|\bx_0-\xs\|^2\le2,\qquad
-\sum_{k<K}\|\bw(\bx_{k+1})-\esp\|^2\le\tfrac{c\eta}2\|\bx_0-\xs\|^2\le c\eta ,
-\]
+\begin{gather*}
+\textstyle\sum_{k<K}\|\dx_k\|^2\le\|\bx_0-\xs\|^2\le2,\\
+\textstyle\sum_{k<K}\|\bw(\bx_{k+1})-\esp\|^2\le\tfrac{c\eta}2\|\bx_0-\xs\|^2\le c\eta ,
+\end{gather*}
 hence $\dx_k\to0$, $\bw(\bx_{k+1})\to \esp$, and $a(\bx_{k+1})\le\|\bw(\bx_{k+1})-\esp\|\to0$. Since \eqref{eq:energy} involves only $\bx_k$, $\bx_{k+1}$, $\bw(\bx_{k+1})$, and $\xs$, pool changes between steps, including oracle admissions, leave it intact.
 \end{corollary}
 
@@ -307,11 +340,17 @@ We call an upper bound on exploitability in terms of quantities that are observa
 \label{thm:cert}
 Let $D=\sqrt2$. (i) Full-game certificate for the learner:
 \[
-\Expl(\bx_{k+1})\ \le\ \tfrac12a(\bx_{k+1})-b(\bx_{k+1})+\eta D\|\dx_k\|\ \le\ \tfrac12a(\bx_{k+1})+\eta D\|\dx_k\| .
+\begin{aligned}
+\Expl(\bx_{k+1})\ &\le\ \tfrac12a(\bx_{k+1})-b(\bx_{k+1})+\eta D\|\dx_k\|\\
+&\le\ \tfrac12a(\bx_{k+1})+\eta D\|\dx_k\| .
+\end{aligned}
 \]
 (ii) In-pool certificate:
 \[
-\Big[\max_{1\le i\le N}\ell_i(\bx_{k+1})-\tfrac12\Big]^+\ \le\ \frac{\sqrt2}{c}\,\|\bw(\bx_{k+1})-\esp\|+\eta D\|\dx_k\| .
+\begin{aligned}
+\Big[\max_{1\le i\le N}\ell_i(\bx_{k+1})-\tfrac12\Big]^+\ &\le\ \frac{\sqrt2}{c}\,\|\bw(\bx_{k+1})-\esp\|\\
+&\quad+\eta D\|\dx_k\| .
+\end{aligned}
 \]
 \end{theorem}
 The proof (Appendix~\ref{app:cert}) uses a best response to $\bx_{k+1}$ as the test point in \eqref{eq:P}; the pool and proximal terms must then compensate the self-play term, and both are bounded by the observable $a$, $\|\bw-\esp\|$, and $\|\dx_k\|$.
@@ -324,10 +363,10 @@ The proof is in Appendix~\ref{app:conv}. Since convergence holds for any pool co
 
 \begin{theorem}[Best- and last-iterate rates of the learner]
 \label{thm:rate}
-\[
-\text{(i)}\ \ \min_{k<K}\Expl(\bx_{k+1})\le\frac{\sqrt{c\eta}/2+2\eta}{\sqrt K},\qquad
-\text{(ii)}\ \ \Expl(\bx_K)\le\sqrt{c\eta/2}\;n^{-1/4}+2\eta\,n^{-1/2},
-\]
+\begin{align*}
+&\text{(i)}\ \ \min_{k<K}\Expl(\bx_{k+1})\le\frac{\sqrt{c\eta}/2+2\eta}{\sqrt K},\\
+&\text{(ii)}\ \ \Expl(\bx_K)\le\sqrt{c\eta/2}\;n^{-1/4}+2\eta\,n^{-1/2},
+\end{align*}
 where (i) holds for any sequence of pools and (ii) whenever the pool is unchanged during the $n$ steps before step $K$.
 \end{theorem}
 The proof is in Appendix~\ref{app:rate}. With a fixed pool, the step length decays at rate $n^{-1/2}$ and the pool weight at rate $n^{-1/4}$, which sets the last-iterate rate.
@@ -379,14 +418,14 @@ We first verify the exact algorithm on random skew-symmetric, cyclic, spinning-t
 
 \textbf{Design elements.} Started at the counterexample of Proposition~\ref{prop:rps}, the fixed anchor converges to $10^{-11}$ while the moving anchor stays at a non-Nash point, and from random starts the moving anchor gets stuck in 13.8\% of runs (32\% on cyclic games) against none for the fixed anchor. Using the previous policy as the self-play opponent stalls near $\Expl=0.1$, and a self-play coefficient of 0 gets stuck in every run. Against adversarial pools of stale best responses, random strategies, always-tied support strategies, or reflections of the learner about Nash, \codar{} still reaches $10^{-11}$, whereas PFSP, uniform, and Hedge weights keep 23--50\% of the weight on members that do not beat the learner and stall between $10^{-2}$ and $0.12$.
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
-\includegraphics[width=0.92\linewidth]{figures/theory_oracle_rate.pdf}
+\includegraphics[width=0.75\textwidth]{figures/theory_oracle_rate.pdf}
 \end{center}
 \vspace{-6pt}
 \caption{Convergence of exact \codar{} with and without a best-response oracle on matrix games.}
 \label{fig:oracle-rate}
-\end{figure}
+\end{figure*}
 
 \textbf{Oracle speed-up.} With the best response to the policy anchor added at every step (Figure~\ref{fig:oracle-rate}), the bound of Theorem~\ref{thm:oracle} holds at every step of every run, and for every $\eta\ge4$ on all three families \codar{} finishes well below empty-pool proximal self-play (e.g., $4\times10^{-6}$ vs.\ $10^{-3}$ on random games at $\eta=16$). PFSP and uniform weighting on the same pool stall near $10^{-2}$ because they keep a fixed share on tied exploiters, whereas an approximate oracle ($\varepsilon=0.01$) accelerates training down to the scale of its error.
 
@@ -399,16 +438,16 @@ We first verify the exact algorithm on random skew-symmetric, cyclic, spinning-t
 
 We compare \codar{} with seven baselines on Leduc poker~\citep{southey2005bayesbluff}, Goofspiel(4)~\citep{ross1971goofspiel}, and Liar's Dice~\citep{lisy2015oos} in OpenSpiel~\citep{lanctot2019openspiel}. The single-network baselines are PPO self-play, \rnad{}, MMD-PPO, uniform fictitious self-play (FSP)~\citep{heinrich2015fsp}, and PFSP, where FSP and PFSP share the pool, oracle, estimator, and update with \codar{}; the mixture baselines are PSRO with PPO best responses and Neural Fictitious Self-Play (NFSP)~\citep{heinrich2016nfsp}. We also test \codar{} without an oracle and run \codar{}, PFSP, and PSRO with an exact best-response (BR) oracle. Every method is tuned under the same two-stage protocol on held-out seeds at budget $B=4\times10^6$ games, counting learner, exploiter, and evaluation games (Appendix~\ref{app:impl}). Following OpenSpiel, we report exact exploitability in native payoff units $R\,\Expl(\bx)$ ($R=2$ on $\pm1$ games; $R=26$ chips on Leduc) via \emph{tail exploitability} (mean over $[0.8B,B]$), giving the 10-seed interquartile mean (IQM) and bootstrap 95\% confidence interval (CI)~\citep{agarwal2021precipice}.
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
-\includegraphics[width=0.9\linewidth]{figures/main_curves.pdf}
+\includegraphics[width=0.73\textwidth]{figures/main_curves.pdf}
 \end{center}
 \vspace{-6pt}
 \caption{Exact exploitability over training on the three main games (10 seeds).}
 \label{fig:main}
-\end{figure}
+\end{figure*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{Native-payoff tail exploitability $R\,\Expl(\bx)$ at $B=4\times10^6$ ($R=2$ on Goofspiel/Liar's Dice, $26$ chips on Leduc; IQM [95\% CI], 10 seeds; bold: best single network).}
 \label{tab:main}
 \begin{center}
@@ -436,7 +475,7 @@ PSRO, exact BR & mixture & $<10^{-15}$ & 0.108 [0.106, 0.115] & 0.172 [0.168, 0.
 \bottomrule
 \end{tabular}
 \end{center}
-\end{table}
+\end{table*}
 
 
 Among single networks, \codar{} achieves the lowest tail exploitability on Goofspiel(4) and Leduc poker (Table~\ref{tab:main}; paired differences in Appendix Table~\ref{tab:paired}). It beats \rnad{}, MMD-PPO, and \codar{} without an oracle on all 10 seeds in both games, cutting the tail exploitability of \rnad{} by 73\% and 36\%. Against PFSP, which differs only in the weight rule, it wins on 10, 7, and 10 of 10 seeds on the three games, with paired CIs below zero. On Liar's Dice it outperforms \rnad{}, MMD-PPO, and PFSP and places second to uniform FSP, with their paired CI including zero.
@@ -485,17 +524,25 @@ Single-factor ablations (Appendix Figure~\ref{fig:ablations}) show that removing
 
 \label{main-end}
 
-\subsubsection*{Reproducibility Statement}
+\section*{Reproducibility Statement}
 \S\ref{sec:prelim}--\ref{sec:alg} give all definitions of the algorithm, and \S\ref{sec:theory} together with Appendix~\ref{app:proofs} gives all proofs. \S\ref{sec:impl} and Appendix~\ref{app:impl} give the implementation, the evaluation protocol, the tuning grids, and every selected configuration. Anonymized source code is submitted as supplementary material, including the finite-dimensional solver and checks, the PPO implementation, all baselines, the experiment entry points with all configurations and seeds, and the scripts that generate every figure and table from the raw outputs.
 
-\subsubsection*{AI Use Statement}
+% Impact Statement and AI Disclosure Statement are required, unnumbered, placed before the references,
+% and do not count toward the 8-page limit
+\section*{Impact Statement}
+This paper presents work whose goal is to advance the field of machine learning. There are many potential societal consequences of our work, none of which we feel must be specifically highlighted here.
+
+\section*{AI Disclosure Statement}
 In this work, we used generative AI tools to assist with drafting and polishing the text of the paper, writing and refactoring experiment code, formatting references, and aggregating experiment logs to generate figures and tables. Regarding research content, AI tools were used to refine the formulation of research hypotheses, to assist with derivations and the checking of proof steps, and to assist with interpreting experimental results. The core algorithm, theorem statements, and research design were proposed by the authors. We did not use generative AI to generate synthetic data or to fabricate experimental results. All AI-assisted code was tested and type-checked by the authors, and all AI-assisted proofs, interpretations, and text were manually reviewed item by item by the authors. The authors take responsibility for the entire content of this paper.
 
 \bibliography{references}
-\bibliographystyle{iclr2027_conference}
+\bibliographystyle{icml2027}
 
 % ----------------------------------------------------------------------
+% The official template allows a one-column appendix; font, spacing, and margins stay as in the main body
+\newpage
 \appendix
+\onecolumn
 \section{Proofs}
 \label{app:proofs}
 % ----------------------------------------------------------------------
@@ -871,6 +918,7 @@ v^*-\varphi(\brho_{k+1})\ \le\ \tfrac1{2c}\big(\|\brho^*-\brho_k\|^2-\|\brho^*-\
 \]
 and telescoping over $k=0,\dots,K-1$ gives $\sum_{k=1}^K[v^*-\varphi(\brho_k)]\le\|\brho^*-\brho_0\|^2/(2c)\le1/c$. By monotone ascent, $v^*-\varphi(\brho_k)$ is nonincreasing, and the smallest term is at most the average, so $v^*-\varphi(\brho_K)\le1/(cK)$. This bound is independent of $N$, whereas the corresponding bound for Hedge contains a $\log N$ factor.\hfill$\blacksquare$
 
+\FloatBarrier
 % ----------------------------------------------------------------------
 \section{Comparison with Mainstream Methods}
 \label{app:related}
@@ -900,6 +948,7 @@ R-NaD / MMD & Single network & Moving anchor & Yes & No & No & Step length \\
 \end{center}
 \end{table}
 
+\FloatBarrier
 % ----------------------------------------------------------------------
 \section{Implementation and Protocol}
 \label{app:impl}

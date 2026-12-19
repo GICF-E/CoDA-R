@@ -14,16 +14,17 @@ M4 forgetting：同一个 CFR+ 底座（不埋漏洞）作为起点，各方法�
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
-from open_spiel.python.algorithms import cfr
+import pyspiel
 
 from experiment.common.io_util import load_json, write_json
-from experiment.common.runner import CellSpec, RunOptions, prepare_output, require_complete, run_cells
+from experiment.common.progress import advance
+from experiment.common.runner import CellSpec, RunOptions, latest_records, prepare_output, require_complete, run_cells
 from experiment.common.stats import bootstrap_iqm, history_forgetting
 from experiment.experiments.cells import train_spec
 from experiment.experiments.methods import build_config, title
@@ -67,9 +68,10 @@ def _load_net_actor(game: Any, hidden: int, path: Path) -> Any:
 
 def _cfr_table(game: Any, iterations: int) -> Table:
     """CFR+ 平均策略的表格：M3 与 M4 共用的近似纳什底座。"""
-    solver = cfr.CFRPlusSolver(game)
+    solver = pyspiel.CFRPlusSolver(game)
     for _ in range(iterations):
         solver.evaluate_and_update_policy()
+        advance()
     return tabular_actor_from_policy(game, solver.average_policy()).table
 
 
@@ -83,6 +85,7 @@ def _distilled(game: Any, table: Table, seed: int, hidden: int, steps: int) -> t
 
 def _rule_config(rule: str, env: str, seed: int, budget: int, selected: dict[str, Any], label: str, **extra: Any) -> RunConfig:
     """调参选出的方法直接用自己的配置；移动锚沿用 CoDA-R 的配置只换规则；Hedge、固定比例与无池对照沿用 R-NaD-PPO 的 eta 与熵终值。"""
+    extra.setdefault("evaluate_mixtures", False)
     if rule in ("coda_r", "pfsp", "ufsp"):
         return build_config(rule, env, seed, budget, selected[rule], label = label, **extra)
     if rule == "moving_anchor":
@@ -101,7 +104,7 @@ def _rule_config(rule: str, env: str, seed: int, budget: int, selected: dict[str
 def _first_stable(values: list[float], start: int, threshold: float, run: int = 3) -> float:
     for i in range(start, len(values) - run + 1):
         if all(v <= threshold for v in values[i:i + run]):
-            return float(i - start)
+            return float(i - start + run)
     return float("nan")
 
 
@@ -109,16 +112,17 @@ def _member_series(r: CellResult, member: str) -> tuple[list[float], list[float]
     """某个成员逐 rollout 的真实败率与训练系数（只取记录了精确败率的 rollout）。"""
     rows = [h for h in r.history if h.get("roll", -1) >= 0 and h.get("pool_losses_true") and member in h.get("pool_ids", [])]
     return ([h["pool_losses_true"][h["pool_ids"].index(member)] for h in rows],
-            [h["pool_field"][h["pool_ids"].index(member)] for h in rows])
+            [h.get("pool_train_field", h["pool_field"])[h["pool_ids"].index(member)] for h in rows])
 
 
 def field_share(r: CellResult, idle: Callable[[float], bool]) -> list[float]:
     """每个记录点上，真实败率满足 idle 的成员持有的训练场系数占整个训练场质量（含自博弈份额）的比例。"""
     shares = []
     for h in r.history:
-        truth, field = h.get("pool_losses_true"), h.get("pool_field")
+        truth = h.get("pool_train_true", h.get("pool_losses_true"))
+        field = h.get("pool_train_field", h.get("pool_field"))
         if truth and field and "field_mass" in h:
-            shares.append(float(sum(w for loss, w in zip(truth, field) if idle(loss))) / float(h["field_mass"]))
+            shares.append(float(sum(w for loss, w in zip(truth, field) if idle(loss))) / float(h.get("pool_train_mass", h["field_mass"])))
     return shares
 
 
@@ -171,7 +175,8 @@ def run_vuln_branch(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     members: list[tuple[str, Any]] = [(ATTACKER, _load_table(prep_dir / "attacker_A.json"))]
     members += [(f"decoy_{i}", _random_net_actor(game, cfg.hidden, cfg.seed * 10 + i)) for i in range(N_DECOYS)]
     hooks = TrainHooks(initial_members = members, initial_state = torch.load(prep_dir / "final.pt", map_location = "cpu"),
-                       reset_at_rollout = payload["reset_at"], fixed_shares = {ATTACKER: FIXED_SHARE_A}
+                       sleeper_id = ATTACKER, suppression = payload["suppression"], recovery = payload["recovery"],
+                       fixed_shares = {ATTACKER: FIXED_SHARE_A}
                        if payload["rule"] == "fixed" else {})
     return run_training(cfg, cell_dir, hooks)
 
@@ -179,8 +184,8 @@ def run_vuln_branch(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
 def _vuln_specs(out_root: Path, smoke: bool) -> tuple[list[CellSpec], list[CellSpec]]:
     selected = load_selected(out_root, smoke)
     seeds = SMOKE_SEEDS if smoke else SMALL_SEEDS
-    suppressions = (4,) if smoke else SUPPRESSION_ROLLOUTS
-    recovery = 4 if smoke else RECOVERY_ROLLOUTS
+    suppressions = (1,) if smoke else SUPPRESSION_ROLLOUTS
+    recovery = 3 if smoke else RECOVERY_ROLLOUTS
     preps, branches = [], []
     for env in ABLATION_GAMES:
         for seed in seeds:
@@ -190,11 +195,11 @@ def _vuln_specs(out_root: Path, smoke: bool) -> tuple[list[CellSpec], list[CellS
             gpr = 16 if smoke else base.games_per_rollout
             for suppression in suppressions:
                 for rule in M1_RULES:
-                    cfg = _rule_config(rule, env, seed, (suppression + recovery) * gpr, selected[env],
+                    cfg = _rule_config(rule, env, seed, (128 + suppression + recovery) * gpr, selected[env],
                                        f"{_m1_label(rule)} (T = {suppression})", oracle = "none",
                                        exact_loss_every = 1, eval_points = 6, tail_eval_rollouts = 8)
                     branches.append(train_spec(cfg, smoke, prep = prep.cell_id, deployment = "single", rule = rule,
-                                               reset_at = suppression, suppression = suppression))
+                                               recovery = recovery, suppression = suppression))
     return preps, branches
 
 
@@ -205,34 +210,50 @@ def vuln_metrics(r: CellResult) -> dict[str, float]:
     idle_field：没有在赢 latest 的成员持有的训练场份额；decoy_field：诱饵持有的平均训练系数。
     """
     loss_a, field_a = _member_series(r, ATTACKER)
-    decoy = [sum(w for m, w in zip(h["pool_ids"], h["pool_field"]) if m.startswith("decoy"))
+    decoy = [sum(w for m, w in zip(h["pool_ids"], h.get("pool_train_field", h["pool_field"])) if m.startswith("decoy"))
              for h in r.history if h.get("roll", -1) >= 0 and h.get("pool_losses_true")]
-    reset = int(r.meta["reset_at"])
+    event = r.summary.get("reset_at", r.meta.get("reset_at"))
+    reset = int(event) if event is not None else len(loss_a)
+    end = reset + int(r.meta.get("recovery", RECOVERY_ROLLOUTS))
     peak = max(field_a[:reset], default = 0.0)
-    reweight = next((float(i - reset) for i in range(reset, len(field_a)) if peak > 0.0 and field_a[i] >= 0.5 * peak),
+    reweight = next((float(i) for i, w in enumerate(field_a[reset:end]) if peak > 0 and w >= 0.5 * peak),
                     float("nan"))
     idle = field_share(r, lambda loss: loss <= 0.5 + IDLE_TOL)
-    return dict(t_fix = _first_stable(loss_a, 0, 0.52), t_fix_after_reset = _first_stable(loss_a, reset, 0.52),
-                reweight_delay = reweight, idle_field = float(np.mean(idle)) if idle else float("nan"),
-                decoy_field = float(np.mean(decoy)), loss_a_after_reset = float(np.mean(loss_a[reset:])))
+    after = loss_a[reset:end]
+    fix = _first_stable(after, 0, 0.52)
+    return dict(reset_confirmed = float(event is not None), t_fix = _first_stable(loss_a[:reset], 0, 0.52),
+                t_fix_after_reset = fix, repaired = float(np.isfinite(fix)) if after else float("nan"),
+                reweighted = float(np.isfinite(reweight)) if after else float("nan"), reweight_delay = reweight,
+                idle_field = _finite_mean(idle), decoy_field = _finite_mean(decoy),
+                loss_a_after_reset = _finite_mean(after))
 
 
 def run_vuln_repair(options: RunOptions) -> Path:
     out = prepare_output(options)
     preps, branches = _vuln_specs(out.parent, options.smoke)
+    if options.progress:
+        options.progress.plan(preps + branches, latest_records(out))
     prep_records = run_cells(preps, run_vuln_prep, options)
     require_complete(preps, prep_records)
     records = run_cells(branches, run_vuln_branch, options)
     results = load_results(out, records)
     metrics = {r.cell_id: vuln_metrics(r) for r in results}
     lines = _metric_lines(group(results), metrics, "## M1 指标（seed IQM；rollout 计）")
-    lines += [f"t_fix / t_fix_after_reset：A 的真实败率连续 3 个 rollout 不超过 0.52 所需的 rollout 数；"
+    lines += ["### 事件覆盖率", "", "|环境|规则|重置 / 总数|重新加权 / 重置|修复 / 重置|",
+              "|---|---|---:|---:|---:|"]
+    for (env, label), runs in sorted(group(results).items()):
+        rows = [metrics[r.cell_id] for r in runs if metrics[r.cell_id]["reset_confirmed"]]
+        n = len(rows)
+        lines.append(f"|{env}|{label}|{n}/{len(runs)}|{sum(int(r['reweighted']) for r in rows)}/{n}|"
+                     f"{sum(int(r['repaired']) for r in rows)}/{n}|")
+    lines += ["", "延迟只对发生事件的样本汇总。未确认压制的分支不重置，未在恢复窗口内检出的事件单列。", "",
+              f"t_fix / t_fix_after_reset：A 的真实败率连续 3 个 rollout 不超过 0.52 所需的 rollout 数；"
               "reweight_delay：重置后 A 的训练系数回到重置前峰值的一半所需的 rollout 数；"
               f"idle_field：真实败率不超过 {0.5 + IDLE_TOL:g} 的成员（含打平的快照）占训练场质量的比例；"
               "decoy_field：诱饵持有的平均训练系数。", ""]
     notes = [f"base 为 R-NaD-PPO 训练 {BASE_BUDGET} 局；攻击者 A 为 base 的全树精确 BR；{N_DECOYS} 个随机网络诱饵；"
              "池沿用主协议（保留 2 个快照），只关掉 oracle。",
-             f"压制 T in {list(SUPPRESSION_ROLLOUTS)} 个 rollout 后把 learner 重置回 base，之后再训练 {RECOVERY_ROLLOUTS} 个 rollout。",
+             f"真实败率连续 3 + T（T 取 {list(SUPPRESSION_ROLLOUTS)}）轮不超过 0.5 后重置。最多等待 128 + T 轮，恢复统计只取重置后的 {RECOVERY_ROLLOUTS} 轮。",
              "移动锚沿用 CoDA-R 的配置只换规则；Hedge 与固定比例沿用 R-NaD-PPO 的 eta 与熵终值，自博弈份额 0.5，不调参。"]
     write_grid_report(out, "vuln-repair：漏洞注入与重开", notes, results, len(branches), extra_lines = lines)
     return out
@@ -256,7 +277,7 @@ def run_open_prep(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     summaries = []
     for i, legacy in enumerate(payload["legacy"]):
         summaries.append(run_training(config_from_dict(legacy), cell_dir / f"legacy_{i}"))
-    solver = cfr.CFRPlusSolver(game)
+    solver = pyspiel.CFRPlusSolver(game)
     for it in range(1, max(CFR_ITERATIONS) + 1):
         solver.evaluate_and_update_policy()
         if it in CFR_ITERATIONS:
@@ -308,7 +329,7 @@ def _open_specs(out_root: Path, smoke: bool) -> tuple[list[CellSpec], list[CellS
             branches.append(train_spec(ref, smoke, rule = "none", pool_size = 0, deployment = "single", **meta))
             for n, rule in [(n, rule) for n in POOL_SIZES for rule in M2_RULES]:
                 cfg = build_config(rule, env, seed, OPEN_POOL_BUDGET, selected[env][rule], label = f"{title(rule)} N={n}",
-                                   oracle = "none", snapshots_keep = 0, pool_capacity = n, exact_loss_every = 16)
+                                   oracle = "none", evaluate_mixtures = False, snapshots_keep = 0, pool_capacity = n, exact_loss_every = 16)
                 branches.append(train_spec(cfg, smoke, rule = rule, pool_size = n, deployment = "single", **meta))
     return preps, branches
 
@@ -324,6 +345,8 @@ def open_pool_metrics(r: CellResult) -> dict[str, float]:
 def run_open_pool(options: RunOptions) -> Path:
     out = prepare_output(options)
     preps, branches = _open_specs(out.parent, options.smoke)
+    if options.progress:
+        options.progress.plan(preps + branches, latest_records(out))
     prep_records = run_cells(preps, run_open_prep, options)
     require_complete(preps, prep_records)
     records = run_cells(branches, run_open_branch, options)
@@ -383,12 +406,15 @@ def run_hole_prep(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
 def run_hole_branch(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     cfg = config_from_dict(payload["config"])
     prep_dir = cell_dir.parent / payload["prep"]
+    game = load_game(cfg.env)
     band = int(payload["band"])
     holes = load_json(prep_dir / "holes.json")["bands"][band]["holes"]
     hooks = TrainHooks(initial_members = [(HOLE_ATTACKER, _load_table(prep_dir / f"attacker_{band}.json"))],
                        initial_state = torch.load(prep_dir / f"damaged_{band}.pt", map_location = "cpu"),
-                       probe = HoleProbe(load_game(cfg.env), holes))
-    return run_training(cfg, cell_dir, hooks)
+                       probe = HoleProbe(game, holes))
+    assert hooks.probe is not None
+    initial = hooks.probe(-1, _load_net_actor(game, cfg.hidden, prep_dir / f"damaged_{band}.pt"))
+    return dict(run_training(cfg, cell_dir, hooks), initial_hole_mass = initial["hole_mass"])
 
 
 def _band_label(band: tuple[float, float]) -> str:
@@ -422,7 +448,7 @@ def hole_metrics(r: CellResult) -> dict[str, float]:
     """t_repair：漏洞动作的平均概率连续 3 个 rollout 不超过 REPAIR_LEVEL 所需的 rollout 数，没有修复为 NaN。"""
     mass = [float(h["hole_mass"]) for h in r.history if h.get("roll", -1) >= 0 and "hole_mass" in h]
     _loss, field = _member_series(r, HOLE_ATTACKER)
-    return dict(t_repair = _first_stable(mass, 0, REPAIR_LEVEL), initial_mass = mass[0] if mass else float("nan"),
+    return dict(t_repair = _first_stable(mass, 0, REPAIR_LEVEL), initial_mass = r.summary.get("initial_hole_mass", mass[0] if mass else float("nan")),
                 final_mass = mass[-1] if mass else float("nan"), attacker_field = float(np.mean(field)) if field else float("nan"))
 
 
@@ -438,11 +464,14 @@ def _hole_lines(results: list[CellResult], preps: list[tuple[str, dict[str, Any]
              "| Environment | 档 | Rule | n | 修复时间中位数 | 修复数 | 末尾漏洞概率均值 | 攻击者系数均值 |", "|---|---|---|---:|---:|---:|---:|---:|"]
     by_key = group(results, lambda r: (r.cfg.env, int(r.meta["band"]), str(r.meta["rule"])))
     for (env, band, rule), cells in sorted(by_key.items()):
-        rows = [hole_metrics(c) for c in cells]
+        rows = [row for c in cells if np.isfinite((row := hole_metrics(c))["initial_mass"])]
+        if not rows:
+            lines.append(f"| {env} | {_band_label(HOLE_BANDS[env][band])} | {_m1_label(rule)} | 0 | 无可用漏洞 | — | — | — |")
+            continue
         times = [row["t_repair"] for row in rows]
         median = censored_median(times, rollouts)
         median_text = f"{median:.4g}" if np.isfinite(median) else f"> {rollouts}"
-        lines.append(f"| {env} | {_band_label(HOLE_BANDS[env][band])} | {_m1_label(rule)} | {len(cells)} | {median_text} | "
+        lines.append(f"| {env} | {_band_label(HOLE_BANDS[env][band])} | {_m1_label(rule)} | {len(rows)} | {median_text} | "
                      f"{sum(np.isfinite(t) for t in times)} | {np.mean([row['final_mass'] for row in rows]):.3g} | "
                      f"{np.nanmean([row['attacker_field'] for row in rows]):.3g} |")
     lines += ["", "## M3 漏洞与底座（prep，seed 均值）", "",
@@ -466,6 +495,8 @@ def _hole_lines(results: list[CellResult], preps: list[tuple[str, dict[str, Any]
 def run_hidden_hole(options: RunOptions) -> Path:
     out = prepare_output(options)
     preps, branches = _hole_specs(out.parent, options.smoke)
+    if options.progress:
+        options.progress.plan(preps + branches, latest_records(out))
     prep_records = run_cells(preps, run_hole_prep, options)
     require_complete(preps, prep_records)
     records = run_cells(branches, run_hole_branch, options)
@@ -481,7 +512,7 @@ def run_hidden_hole(options: RunOptions) -> Path:
 
 
 # -------- M4 forgetting --------
-RETENTION_METHODS = ("coda_r", "pfsp", "rnad", "mmd", "selfplay")
+RETENTION_METHODS = ("coda_r", "pfsp", "rnad", "mmd", "emag", "selfplay")
 # CoDA-R 的对偶强度相对调参选择的倍数；这两档只作敏感性分析，不参与方法间比较
 RETENTION_C_FACTORS = (0.5, 2.0)
 # 对手动作到达概率的分档 [lo, hi)，与 M3 同一口径
@@ -501,7 +532,7 @@ def _retention_config(method: str, env: str, seed: int, params: dict[str, Any], 
     if c_factor != 1.0:
         params = {**params, "coda_c": float(params["coda_c"]) * c_factor}
     return build_config(method, env, seed, ABLATION_BUDGET, params, label = _c_label(method, c_factor),
-                        ent_start = float(params["ent_final"]))
+                        ent_start = float(params["ent_final"]), evaluate_mixtures = False)
 
 
 def run_retention_prep(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
@@ -523,9 +554,10 @@ def run_retention_branch(payload: dict[str, Any], cell_dir: Path) -> dict[str, A
     prep_dir = cell_dir.parent / payload["prep"]
     game = load_game(cfg.env)
     bands = tuple((float(lo), float(hi)) for lo, hi in payload["bands"])
-    probe = RetentionProbe(game, _load_table(prep_dir / "cfr.json").table, bands, HOLE_OWN_MIN, payload["probe_every"],
+    probe = RetentionProbe(game, _load_table(prep_dir / "cfr.json").table, bands, HOLE_OWN_MIN, 1,
                            payload["archive_every"], _load_net_actor(game, cfg.hidden, prep_dir / "base.pt"))
-    hooks = TrainHooks(initial_state = torch.load(prep_dir / "base.pt", map_location = "cpu"), probe = probe)
+    hooks = TrainHooks(initial_state = torch.load(prep_dir / "base.pt", map_location = "cpu"), probe = probe,
+                       probe_every = payload["probe_every"])
     return run_training(cfg, cell_dir, hooks)
 
 
@@ -554,7 +586,7 @@ def _retention_specs(out_root: Path, smoke: bool) -> tuple[list[CellSpec], list[
     return preps, branches
 
 
-def _finite_mean(values: list[float]) -> float:
+def _finite_mean(values: Sequence[float]) -> float:
     xs = [v for v in values if np.isfinite(v)]
     return float(np.mean(xs)) if xs else float("nan")
 
@@ -596,6 +628,8 @@ def _retention_prep_lines(preps: list[CellSpec], records: dict[str, dict[str, An
 def run_forgetting(options: RunOptions) -> Path:
     out = prepare_output(options)
     preps, branches = _retention_specs(out.parent, options.smoke)
+    if options.progress:
+        options.progress.plan(preps + branches, latest_records(out))
     prep_records = run_cells(preps, run_retention_prep, options)
     require_complete(preps, prep_records)
     records = run_cells(branches, run_retention_branch, options)

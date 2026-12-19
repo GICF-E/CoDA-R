@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from functools import wraps
 from typing import ClassVar, ParamSpec, TypeVar
 
+from experiment.common.progress import advance
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -29,6 +31,8 @@ class GameLedger:
     def record(self) -> None:
         tag = _kind.get()
         self.counts[tag] = self.counts.get(tag, 0) + 1
+        if tag not in self.DIAGNOSTIC_KINDS:
+            advance()
 
 
 _ledger: ContextVar[GameLedger | None] = ContextVar("game_ledger", default = None)
@@ -39,6 +43,8 @@ def count_game() -> None:
     ledger = _ledger.get()
     if ledger is not None:
         ledger.record()
+    elif _kind.get() != "diagnostic":
+        advance()
 
 
 @contextmanager

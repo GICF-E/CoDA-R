@@ -11,23 +11,25 @@ from experiment.experiments.report import Pair, load_results, write_grid_report
 from experiment.experiments.tuning import load_selected
 
 MAIN_METHODS = (
-    "selfplay", "rnad", "mmd", "ufsp", "pfsp", "coda_r", "coda_r_no_oracle",
+    "selfplay", "rnad", "mmd", "emag", "ufsp", "pfsp", "coda_r", "coda_r_no_oracle",
     "psro", "nfsp",
     "coda_r_exact_br", "pfsp_exact_br", "psro_exact_br",
 )
 PAIRS = [
-    # 对偶规则：同一个池、同一个 oracle、同一个原侧，只差池权重规则
+    # 对偶规则：各方法独立调参，严格共享配置对照见 A11
     Pair(title("coda_r"), title("pfsp")),
     Pair(title("coda_r"), title("ufsp")),
     # 对手池与 oracle：相对正则自博弈
     Pair(title("coda_r"), title("rnad")),
     Pair(title("coda_r"), title("mmd")),
+    Pair(title("coda_r"), title("emag")),
     Pair(title("coda_r"), title("coda_r_no_oracle")),
     # oracle 强度上限下的对偶规则
     Pair(title("coda_r_exact_br"), title("pfsp_exact_br")),
     # 混合对混合：CoDA-R 的时间平均 Q 与当前混合 q 对 PSRO
     Pair(title("coda_r"), title("psro"), "mix_average_expl", "exploitability"),
     Pair(title("coda_r"), title("psro"), "mix_current_expl", "exploitability"),
+    Pair(title("coda_r"), title("nfsp"), "mix_average_expl", "exploitability"),
 ]
 NOTES = [
     f"预算 B = {MAIN_BUDGET} 局算法性对局；熵在前 0.8B 内线性退到熵终值，末段 [0.8B, B] 保持不变。",

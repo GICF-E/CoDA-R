@@ -1,9 +1,4 @@
-"""主实验的方法预设与调参网格。
-
-每种需要调参的方法都有 9 个配置：熵终值 3 个 x 一个方法特有参数 3 个（NFSP 没有熵项，用两个自身参数）。
-带池的方法（均匀 FSP、PFSP、CoDA-R）直接沿用 R-NaD-PPO 选出的 eta，原侧完全相同，只在池规则上不同；
-熵终值同时作用于 learner 与它的 exploiter。
-"""
+"""Formal method presets. All tuned methods receive 15 candidates per game."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,8 +7,12 @@ from typing import Any
 
 from experiment.neural.config import RunConfig
 
-ENT_FINALS = (0.01, 0.003, 0.001)
-CODA_C = {"leduc_poker": (12.0, 24.0, 48.0), "goofspiel4": (3.0, 6.0, 15.0), "liars_dice": (3.0, 6.0, 15.0)}
+ENT_FINALS = (0.01, 0.03, 0.05, 0.1, 0.2)
+# Utility range / RMS utility for independently uniform legal actions, pooled over seats.
+# Exact tree enumeration on small games. Scale transfer keeps the source game's c.
+C_SCALE = {"kuhn_poker": 2.743977362280141, "leduc_poker": 5.760469037166026,
+           "goofspiel4": 2.2283440581246223, "liars_dice": 2.0}
+CODA_C = (1.5, 3.0, 7.5)
 
 
 @dataclass(frozen = True)
@@ -30,19 +29,21 @@ class Method:
 
 _POOL = dict(proximal = "shaping", oracle = "ppo")
 METHODS: dict[str, Method] = {m.name: m for m in (
-    Method("selfplay", "PPO self-play", "single", dict(proximal = "none"), "lr", (1e-4, 3e-4, 1e-3)),
+    Method("selfplay", "PPO self-play", "single", dict(proximal = "none"), "lr", (5e-5, 1e-4, 3e-4)),
     Method("rnad", "R-NaD-PPO", "single", dict(proximal = "shaping"), "eta", (0.05, 0.1, 0.2)),
-    Method("mmd", "MMD-PPO", "single", dict(proximal = "kl"), "eta", (0.05, 0.1, 0.2)),
+    Method("mmd", "MMD-PPO", "single", dict(proximal = "mmd"), "eta", (0.05, 0.1, 0.2)),
+    Method("emag", "EMAgnet-PPO", "single", dict(proximal = "ema"), "eta", (0.05, 0.1, 0.2)),
     Method("ufsp", "Uniform FSP", "single", dict(rule = "uniform", **_POOL), "self_share", (0.5, 0.8, 0.9)),
     Method("pfsp", "PFSP", "single", dict(rule = "pfsp", **_POOL), "pfsp_exponent", (1.0, 2.0, 3.0)),
     Method("coda_r", "CoDA-R", "single", dict(rule = "coda_r", **_POOL), "coda_c"),
     Method("psro", "PSRO (PPO BR)", "mixture", dict(algorithm = "psro", oracle = "ppo"), "oracle_rollouts", (10, 20, 40)),
     Method("nfsp", "NFSP", "mixture", dict(algorithm = "nfsp"), "nfsp_anticipatory", (0.05, 0.1, 0.2)),
 )}
-NFSP_LRS = (1e-3, 3e-3, 1e-2)
+PSRO_ENT = (0.001, 0.003, 0.01, 0.02, 0.05)
+NFSP_LRS = (3e-4, 1e-3, 3e-3, 1e-2, 3e-2)
 
 # 两阶段调参：B 阶段的方法要用 A 阶段 R-NaD-PPO 选出的 eta
-TUNE_STAGE_A = ("selfplay", "rnad", "mmd", "psro", "nfsp")
+TUNE_STAGE_A = ("selfplay", "rnad", "mmd", "emag", "psro", "nfsp")
 TUNE_STAGE_B = ("ufsp", "pfsp", "coda_r")
 INHERITS_ETA = frozenset(TUNE_STAGE_B)
 
@@ -58,12 +59,15 @@ MIXTURE_METHODS = frozenset({"coda_r", "coda_r_no_oracle", "coda_r_exact_br"})
 
 
 def grid(method: str, env: str) -> list[dict[str, Any]]:
-    """一种方法在一个游戏上的 9 个调参配置。"""
+    """一种方法在一个游戏上的 15 个调参配置。"""
     spec = METHODS[method]
     if method == "nfsp":
         return [dict(nfsp_anticipatory = a, nfsp_lr = lr) for a, lr in product(spec.values, NFSP_LRS)]
-    values = CODA_C[env] if method == "coda_r" else spec.values
+    values = CODA_C if method == "coda_r" else spec.values
     assert spec.param is not None
+    if method == "psro":
+        return [{"oracle_ent_final": ent, spec.param: value}
+                for ent, value in product(PSRO_ENT, values)]
     return [{"ent_final": ent, spec.param: value} for ent, value in product(ENT_FINALS, values)]
 
 
@@ -82,7 +86,10 @@ def build_config(method: str, env: str, seed: int, budget: int, params: dict[str
         base = dict(METHODS[method].base)
     if method in MIXTURE_METHODS:
         base["evaluate_mixtures"] = True
-    return RunConfig(env = env, label = label or title, seed = seed, budget = budget, **{**base, **params, **extra})
+    opts = {**base, **params, **extra}
+    if "coda_c" in opts:
+        opts["coda_c"] *= C_SCALE.get(env, C_SCALE["goofspiel4"])
+    return RunConfig(env = env, label = label or title, seed = seed, budget = budget, **opts)
 
 
 def title(method: str) -> str:

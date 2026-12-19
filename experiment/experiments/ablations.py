@@ -1,6 +1,6 @@
-"""CoDA-R 消融 A1–A9：基准为 tune-b 选出的 CoDA-R，每次只改一个设计，预算 1e6、6 个 seed、熵按自身预算退火。
+"""CoDA-R 消融 A1–A11：基准为 tune-b 选出的 CoDA-R，每次只改一个设计，预算 1e6、6 个 seed、熵按自身预算退火。
 
-所有格子每 4 个 rollout 记录一次成员的精确败率，用来统计漏洞的发现延迟与漏检（A3、A4 的主要指标）。
+所有格子常规间隔为 4 个 rollout，评估点另记成员的精确败率，用来统计漏洞的发现延迟与漏检（A3、A4 的主要指标）。
 """
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import numpy as np
 from experiment.common.runner import CellSpec, RunOptions, prepare_output, run_cells
 from experiment.experiments.cells import run_train_cell, train_spec
 from experiment.experiments.methods import build_config
-from experiment.experiments.protocol import ABLATION_BUDGET, ABLATION_GAMES, SMALL_SEEDS, SMOKE_SEEDS
-from experiment.experiments.report import CellResult, Pair, detection_latencies, group, load_results, write_grid_report
+from experiment.experiments.protocol import ABLATION_BUDGET, ABLATION_GAMES, PROBE_CONTROLS, SMALL_SEEDS, SMOKE_SEEDS
+from experiment.experiments.report import CellResult, Pair, detection_events, group, load_results, write_grid_report
 from experiment.experiments.tuning import load_selected
 
 BASE_LABEL = "CoDA-R (base)"
@@ -22,7 +22,15 @@ VARIANTS: dict[str, dict[str, Any]] = {
     "A2 sampling base = field": dict(sampling_base = "field"),
     "A2 sampling base = half": dict(sampling_base = "half"),
     "A3 detection = none": dict(detection = "none"),
-    "A3 detection = outer sweep": dict(detection = "sweep"),
+    "A3 post probes": dict(detection = "post"),
+    **{f"A3 probes {x}": dict(probe_games = x) for x in PROBE_CONTROLS},
+    "A3 kappa 8": dict(kappa = 8.0),
+    "A3 kappa 32": dict(kappa = 32.0),
+    "A3 kappa 64": dict(kappa = 64.0),
+    "A5 long BR": dict(oracle_rollouts = 20),
+    "A5 short BR": dict(oracle_rollouts = 5),
+    "A10 normalized field": dict(normalize_field = True),
+    "A11 matched PFSP": dict(rule = "pfsp", evaluate_mixtures = False),
     "A4 exact member losses": dict(loss_estimator = "exact"),
     "A5 no oracle": dict(oracle = "none"),
     "A5 exact-BR oracle": dict(oracle = "exact_br"),
@@ -52,19 +60,21 @@ def specs(out_root: Path, smoke: bool) -> list[CellSpec]:
         for label, overrides in {BASE_LABEL: {}, **VARIANTS}.items():
             for seed in seeds:
                 cfg = build_config("coda_r", env, seed, ABLATION_BUDGET, params, label = label,
-                                   **{"exact_loss_every": 4, **overrides})
+                                   **{"exact_loss_every": 4, "evaluate_mixtures": False, **overrides})
                 out.append(train_spec(cfg, smoke, method = "coda_r", ablation = label, deployment = "single"))
     return out
 
 
 def _latency_lines(results: list[CellResult]) -> list[str]:
-    lines = ["## 漏洞发现延迟（每 4 个 rollout 记录一次真实败率）", "",
+    lines = ["## 漏洞发现延迟（常规间隔为 4 个 rollout，评估点另记真实败率）", "",
              "真实败率越过 0.52 到训练系数达到 0.01 之间的 rollout 数。", "",
-             "| Environment | Variant | 事件数 | 中位数 | p90 |", "|---|---|---:|---:|---:|"]
+             "| Environment | Variant | 检出 | 未检出 | 检出中位数 | p90 |", "|---|---|---:|---:|---:|---:|"]
     for (env, label), cells in sorted(group(results).items()):
-        values = [v for c in cells for v in detection_latencies(c)]
-        if values:
-            lines.append(f"| {env} | {label} | {len(values)} | {np.median(values):.3g} | {np.quantile(values, 0.9):.3g} |")
+        events = [detection_events(c) for c in cells]
+        values = [v for detected, _ in events for v in detected]
+        missed = sum(n for _, n in events)
+        stats = f"{np.median(values):.3g} | {np.quantile(values, 0.9):.3g}" if values else "— | —"
+        lines.append(f"| {env} | {label} | {len(values)} | {missed} | {stats} |")
     return lines + [""]
 
 

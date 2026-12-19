@@ -14,11 +14,13 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from experiment.common.progress import advance
 from experiment.neural.envs import information_tensor, legal_actions, legal_mask
 from experiment.neural.evals import infoset_states
 from experiment.neural.mlp import SmallMLP
 
 Table = dict[str, dict[int, float]]
+DecisionPath = tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen = True)
@@ -34,6 +36,10 @@ class InfosetProfile:
     counterfactual: float
     # 每个动作的反事实价值 sum_h counterfactual(h) * u_i(h a)
     values: dict[int, float]
+    # The Goofspiel information state may merge distinct prior decisions. Such
+    # states still participate in distillation, but have no unique own reach.
+    unique_own_path: bool = True
+    on_policy_value: float = float("nan")
 
     @property
     def opponent_reach(self) -> float:
@@ -60,8 +66,11 @@ def infoset_profiles(game: Any, table: Table) -> dict[str, InfosetProfile]:
     acc: dict[str, dict[str, Any]] = {}
     paths: dict[str, set[tuple[int, ...]]] = {}
 
-    # moves[p] 是玩家 p 一路走过的动作序列，用来数同一信息集里对手动作序列的种类
-    def recurse(state: Any, own: tuple[float, float], chance: float, moves: tuple[tuple[int, ...], tuple[int, ...]]) -> np.ndarray:
+    previous: dict[str, DecisionPath] = {}
+    visits: dict[str, float] = {}
+    scores: dict[str, float] = {}
+
+    def recurse(state: Any, own: tuple[float, float], chance: float, moves: tuple[DecisionPath, DecisionPath]) -> np.ndarray:
         if state.is_terminal():
             return (np.asarray(state.returns(), dtype = np.float64) - lo) / span
         if state.is_chance_node():
@@ -72,22 +81,29 @@ def infoset_profiles(game: Any, table: Table) -> dict[str, InfosetProfile]:
         policy = table[key]
         reach = chance * own[1 - player]
         entry = acc.setdefault(key, dict(player = player, own = own[player], chance = 0.0, counterfactual = 0.0, values = {}))
+        if previous.setdefault(key, moves[player]) != moves[player]:
+            entry.update(unique_own_path = False, own = float("nan"))
         entry["chance"] += chance
         entry["counterfactual"] += reach
-        paths.setdefault(key, set()).add(moves[1 - player])
+        paths.setdefault(key, set()).add(tuple(action for _, action in moves[1 - player]))
         value = np.zeros(2, dtype = np.float64)
         for a in legal_actions(state, player):
             p = float(policy.get(a, 0.0))
             child_own = (own[0] * p, own[1]) if player == 0 else (own[0], own[1] * p)
-            child_moves = (moves[0] + (a,), moves[1]) if player == 0 else (moves[0], moves[1] + (a,))
+            seq = moves[player] + ((key, a),)
+            child_moves = (seq, moves[1]) if player == 0 else (moves[0], seq)
             child = recurse(state.child(a), child_own, chance, child_moves)
             entry["values"][a] = entry["values"].get(a, 0.0) + reach * float(child[player])
             value += p * child
+        prob = reach * own[player]
+        visits[key] = visits.get(key, 0.0) + prob
+        scores[key] = scores.get(key, 0.0) + prob * float(value[player])
         return value
 
     recurse(game.new_initial_state(), (1.0, 1.0), 1.0, ((), ()))
     for key, entry in acc.items():
         entry["chance"] /= len(paths[key])
+        entry["on_policy_value"] = scores[key] / visits[key] if visits[key] > 0 else float("nan")
     return {key: InfosetProfile(**entry) for key, entry in acc.items()}
 
 
@@ -114,7 +130,7 @@ def select_holes(profiles: dict[str, InfosetProfile], table: Table, bands: tuple
     """
     candidates: list[Hole] = []
     for key, prof in profiles.items():
-        if len(prof.values) < 2 or prof.own < own_min or prof.counterfactual <= 0.0:
+        if not prof.unique_own_path or len(prof.values) < 2 or prof.own < own_min or prof.counterfactual <= 0.0:
             continue
         policy = table[key]
         action = min(prof.values, key = lambda a: prof.values[a])
@@ -147,7 +163,7 @@ def distill(net: SmallMLP, game: Any, table: Table, steps: int, lr: float = 1e-3
     obs = torch.tensor([information_tensor(*states[k]) for k in keys], dtype = torch.float32)
     mask = torch.tensor([legal_mask(states[k][0], states[k][1], n_actions) for k in keys], dtype = torch.bool)
     target = torch.tensor([[table[k].get(a, 0.0) for a in range(n_actions)] for k in keys], dtype = torch.float32)
-    visit = [profiles[k].visit_value(table[k]) for k in keys]
+    visit = [profiles[k].on_policy_value for k in keys]
     value_target = torch.tensor([v if np.isfinite(v) else 0.5 for v in visit], dtype = torch.float32)
     value_mask = torch.tensor([float(np.isfinite(v)) for v in visit], dtype = torch.float32)
     opt = torch.optim.Adam(net.parameters(), lr = lr)
@@ -159,6 +175,7 @@ def distill(net: SmallMLP, game: Any, table: Table, steps: int, lr: float = 1e-3
         opt.zero_grad()
         (policy_loss + 0.5 * value_loss).backward()
         opt.step()
+        advance()
     net.eval()
     with torch.no_grad():
         probs = torch.softmax(net(obs, mask)[0], dim = -1)

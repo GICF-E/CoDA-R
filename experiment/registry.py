@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 
 from experiment.common.runner import RunOptions
-from experiment.experiments import ablations, checks, main, mechanisms, scale, tuning
+from experiment.experiments import ablations, checks, diagnostics, main, mechanisms, pilot, scale, tuning
 from experiment.theory import experiments as theory
 
 
@@ -24,16 +24,19 @@ class Experiment:
 
 
 EXPERIMENTS: tuple[Experiment, ...] = (
+    Experiment("pilot", "P1 近均衡消融、P2 随机起点与 P3 对手池", "pilot", pilot.run_pilot, pilot.planned_cells),
     Experiment("preflight", "环境、评估器与四种训练入口的检查", "checks", checks.run_preflight),
     Experiment("feasibility", "各游戏每 rollout 耗时、评估耗时与单格外推", "checks", checks.run_feasibility),
     *(Experiment(exp_id, title, "theory", partial(theory.run, exp_id), partial(theory.planned_cells, exp_id, False))
       for exp_id, title in theory.TITLES.items()),
     Experiment("references", "CFR+ 参考线", "references", checks.run_references, lambda: len(checks.CFR_ITERATIONS)),
-    Experiment("tune-a", "调参 A：自博弈、R-NaD-PPO、MMD-PPO、PSRO、NFSP", "tune", partial(tuning.run_tuning, "a"),
+    Experiment("tune-a", "调参 A：自博弈、R-NaD-PPO、MMD-PPO、EMAgnet-PPO、PSRO、NFSP", "tune", partial(tuning.run_tuning, "a"),
                partial(tuning.planned_cells, "a")),
     Experiment("tune-b", "调参 B：均匀 FSP、PFSP、CoDA-R（沿用 tune-a 的 eta）", "tune", partial(tuning.run_tuning, "b"),
                partial(tuning.planned_cells, "b"), needs = ("tune-a",)),
-    Experiment("ablations", "CoDA-R 消融 A1-A9", "ablations", ablations.run_ablations, ablations.planned_cells,
+    Experiment("diag-tail", "完整末段日程对照", "diagnostics", diagnostics.run_diag_tail, diagnostics.planned_cells,
+               needs = ("tune-a", "tune-b")),
+    Experiment("ablations", "CoDA-R 消融 A1-A11", "ablations", ablations.run_ablations, ablations.planned_cells,
                needs = ("tune-b",)),
     Experiment("vuln-repair", "M1 漏洞注入、压制与重开（sleeper）", "mechanisms", mechanisms.run_vuln_repair,
                mechanisms.planned_vuln_cells, needs = ("tune-a", "tune-b")),
@@ -56,6 +59,7 @@ BY_ID = {e.id: e for e in EXPERIMENTS}
 GROUPS: dict[str, list[str]] = {}
 for _exp in EXPERIMENTS:
     GROUPS.setdefault(_exp.group, []).append(_exp.id)
+GROUPS["formal"] = [e.id for e in EXPERIMENTS if e.id != "pilot" and (e.group != "theory" or e.id == "theory-sampling")]
 GROUPS["all"] = [e.id for e in EXPERIMENTS]
 
 

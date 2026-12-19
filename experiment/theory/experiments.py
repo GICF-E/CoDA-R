@@ -14,6 +14,7 @@ import numpy as np
 
 from experiment.common.io_util import load_json, write_json, write_summary
 from experiment.common.plotting import save_figure, subplots
+from experiment.common.progress import advance
 from experiment.common.runner import CellSpec, RunOptions, done_records, prepare_output, run_cells
 from experiment.common.stats import bootstrap_mean, wilson
 from experiment.core.simplex import simplex_proj
@@ -238,6 +239,7 @@ def run_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
             runs.append(RULE_RUNS[exp](payload, seed))
         else:
             runs.append(exact_run(payload, seed))
+        advance()
     keep_series = exp not in ("theory-anchor-basin", "theory-inexact")
     if not keep_series:
         for run in runs:
@@ -303,7 +305,7 @@ def report(exp_id: str, out: Path, records: dict[str, dict[str, Any]]) -> None:
             rows.append(f"| {p['family']} | {p['size']} | {p['n']} | {p['eta']} | {p['oracle']} | {p['anchor']} | {p['e']} | "
                         f"{stuck}/{len(runs)} | {point:.3f} [{lo:.3f}, {hi:.3f}] | {_quantiles([run['tail_mean_expl'] for run in runs])} |")
         elif exp_id == "theory-sampling":
-            means = {k: np.nanmean([run[k] for run in runs]) for k in
+            means = {k: np.mean(v) if (v := [r[k] for r in runs if np.isfinite(r[k])]) else float("nan") for k in
                      ("mean_weighted_error", "mean_ess", "mean_pool_share", "mean_repair_rollouts", "tail_mean_expl")}
             rows.append(f"| {p['m']} | {p['c']} | {p['games']} | {p['base']} | " + " | ".join(f"{v:.4g}" for v in means.values()) + " |")
         elif exp_id == "theory-pool-rules":

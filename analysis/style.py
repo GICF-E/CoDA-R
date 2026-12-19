@@ -30,6 +30,7 @@ METHOD_STYLES: dict[str, Style] = {
     "pfsp_exact_br": Style("PFSP, exact-BR oracle", "#1f77b4", "--", "s"),
     "ufsp": Style("Uniform FSP", "#2ca02c", "-", "^"),
     "rnad": Style("R-NaD-PPO", "#4d4d4d", "-", "v"),
+    "emag": Style("EMAgnet-PPO", "#4c8f98", "--", "X"),
     "mmd": Style("MMD-PPO", "#9467bd", "-", "P"),
     "selfplay": Style("PPO self-play", "#8c564b", ":", "X"),
     "psro": Style("PSRO (PPO BR)", "#17becf", "-.", "*"),
@@ -40,7 +41,7 @@ METHOD_STYLES: dict[str, Style] = {
     "moving_anchor": Style("Moving dual anchor", "#ff7f0e", "--", "D"),
     "none": Style("R-NaD-PPO (no pool)", "#4d4d4d", "-", "v"),
 }
-SINGLE_METHODS = ("coda_r", "coda_r_no_oracle", "pfsp", "ufsp", "rnad", "mmd", "selfplay")
+SINGLE_METHODS = ("coda_r", "coda_r_no_oracle", "pfsp", "ufsp", "rnad", "mmd", "emag", "selfplay")
 MIXTURE_METHODS = ("coda_r_q", "psro", "nfsp")
 UPPER_BOUND_METHODS = ("coda_r_exact_br", "pfsp_exact_br", "psro_exact_br")
 

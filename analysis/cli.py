@@ -10,7 +10,7 @@ from analysis.figures import FIGURES
 from analysis.tables import write_tables
 from experiment.common.io_util import OUTPUT_ROOT, log
 
-DEFAULT_DEST = Path(__file__).resolve().parent / "outputs"
+DEFAULT_DEST = Path(__file__).resolve().parent / "outputs-v2"
 TABLES = "tables"
 
 

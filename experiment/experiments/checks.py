@@ -1,8 +1,10 @@
 """独立检查与参考线：preflight（环境与评估器）、feasibility（单格耗时估计）、references（CFR+ 参考线）。"""
 from __future__ import annotations
 
+import contextlib
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +22,6 @@ from experiment.experiments.methods import ENT_FINALS, build_config
 from experiment.experiments.protocol import MAIN_BUDGET, MAIN_GAMES, SCALE_GAMES
 from experiment.neural.envs import GAME_SPECS, information_tensor, load_game, obs_and_action_size
 from experiment.neural.evals import full_exploitability, policy_values
-from experiment.neural.exact_large import coherence_mismatches
 from experiment.neural.mlp import SmallMLP
 from experiment.neural.policies import UniformActor, frozen_actor
 from experiment.neural.references import run_cfr_plus
@@ -109,15 +110,28 @@ def _short_runs() -> dict[str, Any]:
 def _eas_coherence() -> dict[str, Any]:
     """exp-a-spiel 与 OpenSpiel 在规模游戏上逐步一致（当前玩家、合法动作、信息状态张量、胜负），否则精确评估的不是同一个博弈。"""
     rng = np.random.default_rng(0)
+    from experiment.neural.exact_large import coherence_mismatches
     mismatches = {env: coherence_mismatches(env, 2000, rng) for env in SCALE_GAMES}
     return dict(ok = all(n == 0 for n in mismatches.values()), mismatches = mismatches)
 
 
+@contextlib.contextmanager
+def _check_log(options: RunOptions, mode: str) -> Iterator[None]:
+    if options.progress:
+        with (options.out / "log.txt").open(mode, encoding = "utf-8") as handle, contextlib.redirect_stdout(handle):
+            yield
+    else:
+        yield
+
+
 def run_preflight(options: RunOptions) -> Path:
     out = prepare_output(options)
-    results = {name: _check(name, fn) for name, fn in (
-        ("games", _games_ok), ("cfr_plus_kuhn", _cfr_kuhn), ("tabular_expander", _tabular_expander), ("short_runs", _short_runs),
-        ("eas_coherence", _eas_coherence))}
+    checks = dict(games = _games_ok, cfr_plus_kuhn = _cfr_kuhn, tabular_expander = _tabular_expander,
+                  short_runs = _short_runs, eas_coherence = _eas_coherence)
+    names = tuple(checks)
+    with _check_log(options, "w"):
+        results = {name: _check(name, checks[name])
+                   for name in (options.progress.steps(names) if options.progress else names)}
     overall = all(r["ok"] for r in results.values())
     write_json(out / "report.json", dict(overall = overall, results = results))
     write_summary(out, "# preflight\n\n" + "\n".join(f"- {k}: **{'PASS' if v['ok'] else 'FAIL'}**" for k, v in results.items())
@@ -150,11 +164,14 @@ def run_feasibility(options: RunOptions) -> Path:
     torch.set_num_threads(1)
     n_rollouts = 3 if options.smoke else 8
     rows: dict[str, Any] = {}
-    for env in (*MAIN_GAMES, *SCALE_GAMES):
-        log(f"feasibility {env}")
+    envs = (*MAIN_GAMES, *SCALE_GAMES)
+    for env in options.progress.steps(envs, n_rollouts * 512) if options.progress else envs:
+        if not options.progress:
+            log(f"feasibility {env}")
         game = load_game(env)
         obs_dim, n_actions = obs_and_action_size(game)
-        per_rollout = _seconds_per_rollout(env, n_rollouts)
+        with _check_log(options, "a"):
+            per_rollout = _seconds_per_rollout(env, n_rollouts)
         row: dict[str, Any] = dict(seconds_per_rollout = per_rollout, exact_eval_seconds = float("nan"))
         if env not in SCALE_GAMES:
             t0 = time.time()

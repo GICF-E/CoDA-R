@@ -15,7 +15,7 @@ from experiment.common.io_util import append_jsonl, log, write_json
 from experiment.neural.budget import count_game, current_ledger, measured_run
 from experiment.neural.config import RunConfig
 from experiment.neural.envs import load_game, score_span
-from experiment.neural.evals import exploitability_of_table, tabular_from_callable
+from experiment.neural.evals import fast_exploitability, table_inputs, tabular_from_callable
 from experiment.neural.schedule import EvalSchedule
 
 
@@ -39,9 +39,32 @@ class _AveragePolicy:
         return {int(a): float(probs[a]) for a in legal}
 
 
+@torch.no_grad()
+def _average_table(env: Any, agents: list[Any]) -> Any:
+    """Vectorize the masked average-policy forward pass when OpenSpiel exposes it."""
+    if all(isinstance(getattr(agent, "_avg_network", None), torch.nn.Module) for agent in agents):
+        table, inputs, mask = table_inputs(env.game)
+        for player, agent in enumerate(agents):
+            net = agent._avg_network
+            device = next(net.parameters()).device
+            ids = [table.state_lookup[key] for key in table.states_per_player[player]]
+            for start in range(0, len(ids), 4096):
+                batch = ids[start:start + 4096]
+                logits = net(inputs[batch].to(device))
+                values = logits.masked_fill(~mask[batch].to(device), -torch.inf)
+                table.action_probability_array[batch] = values.double().softmax(-1).cpu().numpy()
+        return table
+    # OpenSpiel samples an action even in evaluation mode. Preserve training RNG.
+    state = np.random.get_state()
+    try:
+        table = tabular_from_callable(env.game, _AveragePolicy(env, agents).action_probabilities)
+    finally:
+        np.random.set_state(state)
+    return table
+
+
 def _exploitability(env: Any, agents: list[Any]) -> float:
-    table = tabular_from_callable(env.game, _AveragePolicy(env, agents).action_probabilities)
-    return exploitability_of_table(env.game, table)
+    return fast_exploitability(env.game, _average_table(env, agents))
 
 
 @measured_run

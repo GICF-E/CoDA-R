@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pyspiel
+import torch
 from open_spiel.python import policy as sp_policy
 from open_spiel.python.algorithms import best_response as br_mod
 from open_spiel.python.algorithms import expected_game_score as egs_mod
@@ -18,8 +19,8 @@ from open_spiel.python.algorithms import get_all_states as states_mod
 from open_spiel.python.algorithms import policy_aggregator
 from scipy.optimize import linprog
 
-from experiment.neural.envs import legal_actions
-from experiment.neural.policies import MixtureActor, TabularActor
+from experiment.neural.envs import information_tensor, legal_actions
+from experiment.neural.policies import MixtureActor, TabularActor, TorchActor
 
 # 每个 rollout 都能负担精确败率的环境
 EXACT_LOSS_ENVS = frozenset({"kuhn_poker", "leduc_poker", "goofspiel4"})
@@ -86,6 +87,32 @@ def to_tabular(game: Any, actor: Any) -> Any:
     return tabular_from_callable(game, call)
 
 
+_INPUTS: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+@torch.no_grad()
+def table_inputs(game: Any) -> tuple[Any, torch.Tensor, torch.Tensor]:
+    table = _tree(game).template.__copy__()
+    key = str(game)
+    if key not in _INPUTS:
+        inputs = [information_tensor(s, s.current_player()) for s in table.states]
+        _INPUTS[key] = (torch.tensor(inputs, dtype = torch.float32), torch.as_tensor(table.legal_actions_mask, dtype = torch.bool))
+    return table, *_INPUTS[key]
+
+
+@torch.no_grad()
+def fast_tabular(game: Any, actor: Any) -> Any:
+    """Batched evaluation at the same information sets as the scalar reference."""
+    if not isinstance(actor, TorchActor):
+        return to_tabular(game, actor)
+    table, x, mask = table_inputs(game)
+    for i in range(0, len(x), 4096):
+        batch = slice(i, i + 4096)
+        logits = actor.net(x[batch].to(actor.device), mask[batch].to(actor.device))[0]
+        table.action_probability_array[batch] = logits.double().softmax(-1).cpu().numpy()
+    return table
+
+
 # -------- 按到达概率聚合 --------
 def _infoset_probs(table: Any, state: Any, player: int, key: str) -> Any:
     """table.action_probabilities(state, player)；普通 TabularPolicy 直接按键取行，省去逐策略重算信息集字符串。"""
@@ -149,6 +176,85 @@ def aggregate(game: Any, tables: list[Any], weights: np.ndarray) -> Any:
     return policy_aggregator.PolicyFunction(players, [_aggregate_player(game, pid, tables, w) for pid in players], game)
 
 
+_REACH: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _own_paths(game: Any, table: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cache each information set's own action sequence and history multiplicity."""
+    key = str(game)
+    if key not in _REACH:
+        width = game.num_distinct_actions()
+        counts: dict[tuple[int, tuple[int, ...]], int] = {}
+
+        def visit(state: Any, first: tuple[int, ...], second: tuple[int, ...]) -> None:
+            if state.is_terminal():
+                return
+            if state.is_chance_node():
+                for move, _ in state.chance_outcomes():
+                    visit(state.child(move), first, second)
+                return
+            who = state.current_player()
+            row = table.state_lookup[state.information_state_string()]
+            seq = first if who == 0 else second
+            # Goofspiel can map several own histories to one table row. Preserve
+            # every distinct path and its multiplicity, as PolicyAggregator does.
+            counts[row, seq] = counts.get((row, seq), 0) + 1
+            for move in state.legal_actions():
+                child = seq + (row * width + move,)
+                visit(state.child(move), child if who == 0 else first, child if who == 1 else second)
+
+        visit(game.new_initial_state(), (), ())
+        rows, paths = zip(*counts)
+        depth = max(map(len, paths))
+        indices = np.array([seq + (-1,) * (depth - len(seq)) for seq in paths], dtype = np.int64)
+        _REACH[key] = indices, np.asarray(rows), np.asarray(list(counts.values()))
+    return _REACH[key]
+
+
+def fast_aggregate(game: Any, tables: list[Any], weights: np.ndarray) -> Any:
+    """Mix realizations, then condition on each information set's own reach."""
+    template = _tree(game).template
+    if game.num_players() != 2 or not all(getattr(t, "state_lookup", None) is template.state_lookup for t in tables):
+        return aggregate(game, tables, weights)
+    paths, rows, multiplicity = _own_paths(game, template)
+    result = template.__copy__()
+    probs = result.action_probability_array
+    probs.fill(0.0)
+    for table, w in zip(tables, weights / weights.sum()):
+        if w > 0:
+            row = table.action_probability_array
+            reach = np.append(row, 1.0)[paths].prod(axis = 1)
+            reach_sum = np.bincount(rows, weights = reach * multiplicity, minlength = len(row))
+            probs += row * (w * reach_sum[:, None])
+    probs += AGGREGATE_EPSILON * result.legal_actions_mask
+    probs /= probs.sum(axis = 1, keepdims = True)
+    return result
+
+
+# Each worker evaluates policies serially. set_policy refreshes reach and response
+# values while retaining the native traversers for the same game.
+_RESPONSES: dict[str, tuple[list[Any], dict[str, list[int]]]] = {}
+
+
+def fast_exploitability(game: Any, table: Any) -> float:
+    if type(table) is not sp_policy.TabularPolicy or table.state_lookup is not _tree(game).template.state_lookup:
+        return exploitability_of_table(game, table)
+    key = str(game)
+    if key not in _RESPONSES:
+        actions = {name: np.flatnonzero(table.legal_actions_mask[i]).tolist() for name, i in table.state_lookup.items()}
+        _RESPONSES[key] = [], actions
+    engines, actions = _RESPONSES[key]
+    rows = table.action_probability_array.tolist()
+    policy = {name: [(a, rows[i][a]) for a in actions[name]] for name, i in table.state_lookup.items()}
+    if not engines:
+        engines.extend(pyspiel.TabularBestResponse(game, p, policy) for p in range(game.num_players()))
+    else:
+        for engine in engines:
+            engine.set_policy(policy)
+    value = sum(engine.value_from_state(game.new_initial_state()) for engine in engines)
+    return float((value - game.utility_sum()) / game.num_players())
+
+
 def exploitability_of_table(game: Any, table: Any) -> float:
     """OpenSpiel 原生收益口径（Leduc 为筹码）；纳什处为 0。与 exploitability.exploitability 相同，只是复用缓存的状态枚举。"""
     tree = _tree(game)
@@ -159,7 +265,7 @@ def exploitability_of_table(game: Any, table: Any) -> float:
 
 
 def full_exploitability(game: Any, actor: Any) -> float:
-    return exploitability_of_table(game, to_tabular(game, actor))
+    return fast_exploitability(game, fast_tabular(game, actor))
 
 
 def policy_values(game: Any, policies: list[Any]) -> np.ndarray:
@@ -167,12 +273,52 @@ def policy_values(game: Any, policies: list[Any]) -> np.ndarray:
     return np.asarray(egs_mod.policy_value(game.new_initial_state(), policies), dtype = np.float64)
 
 
+_PATHS: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _terminal_paths(game: Any, table: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Chance-weighted payoff and each seat's action indices along every terminal path."""
+    key = str(game)
+    if key not in _PATHS:
+        actions = game.num_distinct_actions()
+        rows: list[tuple[float, list[int], list[int]]] = []
+
+        def visit(state: Any, p: float, a: list[int], b: list[int]) -> None:
+            if state.is_terminal():
+                rows.append((p * state.returns()[0], a, b))
+            elif state.is_chance_node():
+                for move, prob in state.chance_outcomes():
+                    visit(state.child(move), p * prob, a, b)
+            else:
+                offset = table.state_lookup[state.information_state_string()] * actions
+                first = state.current_player() == 0
+                for move in state.legal_actions():
+                    visit(state.child(move), p, a + [offset + move] if first else a, b if first else b + [offset + move])
+
+        visit(game.new_initial_state(), 1.0, [], [])
+        def pad(side: int) -> np.ndarray:
+            paths = [a if side == 1 else b for _, a, b in rows]
+            width = max(map(len, paths))
+            return np.array([path + [-1] * (width - len(path)) for path in paths], dtype = np.int64)
+        _PATHS[key] = np.array([v for v, _, _ in rows]), pad(1), pad(2)
+    return _PATHS[key]
+
+
 def exact_loss(game: Any, latest_table: Any, member_table: Any) -> float:
     """latest 对成员的精确败率：两个座位各算一次再平均，对应训练中随机分配的座位。"""
     lo = float(game.min_utility())
     span = float(game.max_utility()) - lo
-    value_0 = float(policy_values(game, [latest_table, member_table])[0])
-    value_1 = float(policy_values(game, [member_table, latest_table])[1])
+    if (type(latest_table) is sp_policy.TabularPolicy and type(member_table) is sp_policy.TabularPolicy
+            and latest_table.state_lookup is member_table.state_lookup and game.utility_sum() == 0
+            and ("goofspiel(" in str(game) or game.get_type().short_name in EXACT_LOSS_ENVS)):
+        payoff, left, right = _terminal_paths(game, latest_table)
+        a = np.append(latest_table.action_probability_array, 1.0)
+        b = np.append(member_table.action_probability_array, 1.0)
+        value_0 = float(np.sum(payoff * a[left].prod(axis = 1) * b[right].prod(axis = 1)))
+        value_1 = -float(np.sum(payoff * b[left].prod(axis = 1) * a[right].prod(axis = 1)))
+    else:
+        value_0 = float(policy_values(game, [latest_table, member_table])[0])
+        value_1 = float(policy_values(game, [member_table, latest_table])[1])
     score = (0.5 * (value_0 + value_1) - lo) / span
     return 1.0 - min(1.0, max(0.0, score))
 
@@ -187,7 +333,7 @@ class TableCache:
     def get(self, member_id: str, actor: Any) -> Any:
         cached = self._tables.get(member_id)
         if cached is None or cached[0] is not actor:
-            cached = (actor, to_tabular(self.game, actor))
+            cached = (actor, fast_tabular(self.game, actor))
             self._tables[member_id] = cached
         return cached[1]
 
@@ -196,7 +342,7 @@ class TableCache:
 
 
 def exact_member_losses(game: Any, latest: Any, members: list[tuple[str, Any]], cache: TableCache) -> dict[str, float]:
-    latest_table = to_tabular(game, latest)
+    latest_table = fast_tabular(game, latest)
     return {member_id: exact_loss(game, latest_table, cache.get(member_id, actor)) for member_id, actor in members}
 
 
@@ -211,7 +357,7 @@ class _BestResponseWrap:
 
 def exact_br_actor(game: Any, opponent: Any) -> TabularActor:
     """对手的全树精确 BR（两个座位都要会下），返回只通过对局交互的表格策略。"""
-    return exact_br_from_table(game, to_tabular(game, opponent))
+    return exact_br_from_table(game, fast_tabular(game, opponent))
 
 
 def exact_br_from_table(game: Any, table: Any) -> TabularActor:

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from experiment.core.estimator import EXACT_N_EFF, LossEstimator
+from experiment.core.estimator import LossEstimator
 from experiment.core.pool import MIRROR_ID, OpponentPool, SamplingConfig
 from experiment.core.pool_rules import CoDARRule, PFSPRule
 
@@ -15,7 +15,7 @@ def test_importance_ratios_recover_the_training_field():
     pool.add("a", None, "oracle", initial_loss = 0.6)
     pool.add("b", None, "oracle", initial_loss = 0.4)
     plan = pool.begin_rollout(512)
-    expected = np.array([plan.probs[i] * plan.importance_ratio(i) for i in range(plan.probs.size)])
+    expected = np.array([p * plan.importance_ratio(i) if p else 0 for i, p in enumerate(plan.probs)])
     np.testing.assert_allclose(expected, plan.field)
     assert plan.field[-1] == 1.0 and np.isclose(plan.probs.sum(), 1.0)
     # 自博弈臂的下限保证 iw <= 1 / mirror_floor
@@ -40,8 +40,18 @@ def test_probe_floors_and_zero_field_members():
         pool.add(f"m{i}", None, "snapshot", initial_loss = 0.2)
     plan = pool.begin_rollout(512)
     assert np.all(plan.field[:-1] == 0.0)
-    member_probs = plan.probs[:-1]
-    assert np.all(member_probs >= 8 / 512 - 1e-12) and member_probs.sum() <= 0.25 + 0.05 + 1e-9
+    assert np.all(plan.probs[:-1] == 0)
+    assert [n for _, n in pool.probe_plan(512)] == [16] * 4
+
+
+def test_probes_rotate_and_never_consume_the_last_training_game():
+    pool = _pool(capacity = 64)
+    for i in range(64):
+        pool.add(str(i), None, "external")
+    assignments = [m.id for _ in range(2) for m, n in pool.probe_plan(512) if n == 2]
+    assert assignments == pool.ids
+    assert sum(n for _, n in pool.probe_plan(12)) == 10
+    assert pool.probe_plan(1) == []
 
 
 def test_sampling_records_and_estimates_update():
@@ -92,13 +102,14 @@ def test_snapshot_does_not_freeze_next_outer_step():
     assert pool.begin_rollout(64).field[0] > 0.0
 
 
-def test_estimator_resets_on_a_jump_and_exact_overrides():
-    est = LossEstimator(n0 = 64, reset_k = 2.5)
+def test_estimator_uses_only_kappa_and_the_new_batch():
+    est = LossEstimator(kappa = 16)
     est.add("a", 0.3)
-    assert est.update("a", 256, 0.9)
-    assert est.losses(["a"])[0] > 0.7
-    est.set_exact("a", 0.42)
-    assert est.losses(["a"])[0] == 0.42 and est.n_eff(["a"])[0] == EXACT_N_EFF
+    est.update("a", 4, 0.9)
+    assert est.losses(["a"])[0] == pytest.approx(0.42)
+    est.set_exact("a", 0.5)
+    est.update("a", 16, 1.0)
+    assert est.losses(["a"])[0] == 0.75
 
 
 def test_pfsp_pool_has_no_zero_field_members():

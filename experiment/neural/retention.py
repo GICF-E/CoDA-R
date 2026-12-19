@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from experiment.neural.evals import exact_loss, exploitability_of_table, infoset_states, to_tabular
+from experiment.neural.evals import exact_loss, fast_exploitability, infoset_states, fast_tabular
 from experiment.neural.holes import InfosetProfile, Table, infoset_profiles
 
 
@@ -38,10 +38,12 @@ class RetentionProbe:
         self.archive_every = archive_every
         self.sites: list[list[tuple[str, InfosetProfile, Any, int]]] = [[] for _ in bands]
         for key, prof in infoset_profiles(game, table).items():
+            if not prof.unique_own_path:
+                continue
             band = reach_band(prof.opponent_reach, bands)
             if band is not None and prof.own >= own_min and prof.counterfactual > 0.0 and len(prof.values) >= 2:
                 self.sites[band].append((key, prof, *states[key]))
-        self.archive = [to_tabular(game, base)]
+        self.archive = [fast_tabular(game, base)]
 
     def band_sizes(self) -> list[int]:
         return [len(sites) for sites in self.sites]
@@ -55,7 +57,7 @@ class RetentionProbe:
                 continue
             band_tv, band_loss = [], []
             for key, prof, state, player in sites:
-                probs = actor.probs(state, player, self.n_actions)
+                probs = actor.action_probabilities(state, player)
                 base = self.table[key]
                 band_tv.append(0.5 * sum(abs(probs.get(a, 0.0) - base.get(a, 0.0)) for a in prof.values))
                 band_loss.append(prof.visit_value(base) - prof.visit_value(probs))
@@ -66,9 +68,9 @@ class RetentionProbe:
     def __call__(self, roll: int, actor: Any) -> dict[str, Any]:
         if (roll + 1) % self.every != 0:
             return {}
-        latest = to_tabular(self.game, actor)
-        tv, loss = self._drift(actor)
-        rec = dict(probe_exploitability = exploitability_of_table(self.game, latest), drift_tv = tv, drift_loss = loss,
+        latest = fast_tabular(self.game, actor)
+        tv, loss = self._drift(latest)
+        rec = dict(probe_exploitability = fast_exploitability(self.game, latest), drift_tv = tv, drift_loss = loss,
                    archive_losses = [exact_loss(self.game, latest, member) for member in self.archive])
         if (roll + 1) % self.archive_every == 0:
             self.archive.append(latest)

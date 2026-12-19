@@ -67,9 +67,9 @@ def test_outputs_skip_prep_cells_and_hold_values_forward(tmp_path: Path):
 
 
 def test_edge_flags_mark_grid_boundaries():
-    flags = edge_flags("coda_r", "leduc_poker", dict(coda_c = 48.0, ent_final = 0.003, eta = 0.1))
+    flags = edge_flags("coda_r", "leduc_poker", dict(coda_c = 7.5, ent_final = 0.03, eta = 0.1))
     assert flags == dict(ent_final = "inner", coda_c = "max")
-    assert edge_flags("nfsp", "goofspiel4", dict(nfsp_anticipatory = 0.05, nfsp_lr = 0.01)) == \
+    assert edge_flags("nfsp", "goofspiel4", dict(nfsp_anticipatory = 0.05, nfsp_lr = 0.03)) == \
         dict(nfsp_lr = "max", nfsp_anticipatory = "min")
 
 

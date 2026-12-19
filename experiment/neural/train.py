@@ -2,7 +2,7 @@
 
 三个时钟：
 - rollout：按池的采样分布抽对手打完一批对局，PPO 更新一次，对偶侧把本批败率并入估计。
-- 外环（每 outer_rollouts 个 rollout）：策略锚 <- latest，可选地加入快照、做全池扫描、触发 oracle。
+- 外环（每 outer_rollouts 个 rollout）：策略锚 <- latest，可选地加入快照、触发 oracle。
 - 评估：按 EvalSchedule 做全树 exploitability；不可展开的环境只存 checkpoint，留给近似评估。
 训练按算法性对局恰好停在预算 B 上；全树评估不消耗环境对局，只计墙钟。
 """
@@ -36,9 +36,9 @@ from experiment.neural.evals import (
     EXACT_LOSS_ENVS,
     TableCache,
     exact_loss,
-    exploitability_of_table,
+    fast_exploitability,
     full_exploitability,
-    to_tabular,
+    fast_tabular,
 )
 from experiment.neural.mixtures import OuterMixtures
 from experiment.neural.mlp import SmallMLP
@@ -59,6 +59,10 @@ class TrainHooks:
     initial_state: dict[str, torch.Tensor] | None = None
     # 在这个 rollout 开始前把 learner 与策略锚重置回 initial_state（模拟退化）
     reset_at_rollout: int | None = None
+    sleeper_id: str | None = None
+    suppression: int = 0
+    recovery: int = 0
+    probe_every: int = 1
     # 固定比例规则的成员份额
     fixed_shares: Mapping[str, float] = field(default_factory = dict)
     # 每个 rollout 更新之后对 latest 做的诊断（只读策略，不消耗环境对局），参数为 (rollout 序号, latest)，返回值并入该 rollout 的日志
@@ -83,9 +87,8 @@ def build_rule(cfg: RunConfig, hooks: TrainHooks) -> PoolRule:
 
 def build_pool(cfg: RunConfig, hooks: TrainHooks) -> OpponentPool:
     sampling = SamplingConfig(eps = cfg.eps, mirror_floor = cfg.mirror_floor, detection = cfg.detection,
-                              member_floor_games = cfg.member_floor_games, probe_share = cfg.probe_share,
-                              base = cfg.sampling_base)
-    return OpponentPool(build_rule(cfg, hooks), LossEstimator(cfg.estimator_n0, cfg.reset_k), sampling,
+                              probe_games = cfg.probe_games, base = cfg.sampling_base)
+    return OpponentPool(build_rule(cfg, hooks), LossEstimator(cfg.kappa), sampling,
                         capacity = cfg.pool_capacity, protect_recent = cfg.protect_recent, freeze_field = cfg.freeze_field)
 
 
@@ -106,7 +109,7 @@ class TrainingRun:
         self.span = score_span(self.game)
         self.exact_env = cfg.env not in FULL_TREE_INTRACTABLE
         obs_dim, n_actions = obs_and_action_size(self.game)
-        kl_coef = cfg.eta if cfg.proximal == "kl" else 0.0
+        kl_coef = cfg.eta if cfg.proximal in ("kl", "mmd", "ema") else 0.0
         self.learner = PPOLearner(SmallMLP(obs_dim, n_actions, cfg.hidden), ppo_hyper(cfg), cfg.device,
                                   ent_coef = cfg.ent_start, kl_coef = kl_coef)
         if hooks.initial_state is not None:
@@ -128,7 +131,11 @@ class TrainingRun:
         self.log_path = out_dir / "rollouts.jsonl"
         self.ckpt_dir = out_dir / "ckpts"
         self.oracle_path = out_dir / "oracles.jsonl"
-        for path in (self.log_path, self.oracle_path):
+        self.events = out_dir / "pool_events.jsonl"
+        self.last_exact: dict[str, float] | None = None
+        self.suppressed = 0
+        self.reset_at = hooks.reset_at_rollout
+        for path in (self.log_path, self.oracle_path, self.events):
             path.unlink(missing_ok = True)
         if self.pool is not None:
             if cfg.snapshots_keep > 0:
@@ -158,17 +165,20 @@ class TrainingRun:
         return every > 0 and (roll + 1) % every == 0
 
     # -------- 评估 --------
+    def _save_checkpoint(self) -> None:
+        self.ckpt_dir.mkdir(parents = True, exist_ok = True)
+        torch.save(self.learner.net.state_dict(), self.ckpt_dir / f"games_{self.ledger.algorithmic_total:010d}.pt")
+
     def _evaluate(self, roll: int, latest_table: Any | None, exact: dict[str, float] | None = None) -> dict[str, Any]:
         rec: dict[str, Any] = dict(evaluation = True)
         if self.cfg.save_checkpoints or not self.exact_env:
-            self.ckpt_dir.mkdir(parents = True, exist_ok = True)
-            torch.save(self.learner.net.state_dict(), self.ckpt_dir / f"games_{self.ledger.algorithmic_total:010d}.pt")
+            self._save_checkpoint()
         if not self.exact_env:
             rec.update(exploitability = float("nan"), norm_exploitability = float("nan"))
             return rec
         if latest_table is None:
-            latest_table = to_tabular(self.game, self._latest())
-        expl = exploitability_of_table(self.game, latest_table)
+            latest_table = fast_tabular(self.game, self._latest())
+        expl = fast_exploitability(self.game, latest_table)
         rec.update(exploitability = expl, norm_exploitability = expl / self.span)
         if self.pool is not None and self.cfg.exact_loss_every >= 0 and self.cfg.env in EXACT_LOSS_ENVS:
             rec["pool_losses_true"] = list((exact or self._exact_losses(latest_table)).values())
@@ -178,27 +188,27 @@ class TrainingRun:
     # -------- 外环事件 --------
     def _add_snapshot(self) -> None:
         assert self.pool is not None
-        self.pool.add(f"snap_{self.n_snapshots:05d}", self._latest(), "snapshot")
-        self.n_snapshots += 1
         snapshots = [m.id for m in self.pool.members if m.kind == "snapshot"]
-        for old in snapshots[:max(len(snapshots) - self.cfg.snapshots_keep, 0)]:
+        expired = snapshots[:max(len(snapshots) + 1 - self.cfg.snapshots_keep, 0)]
+        for old in expired:
             self.pool.remove(old)
+        member = f"snap_{self.n_snapshots:05d}"
+        evicted = self.pool.add(member, self._latest(), "snapshot")
+        append_jsonl(self.events, dict(games = self.ledger.algorithmic_total, member = member,
+                                      expired = expired, evicted = evicted))
+        self.n_snapshots += 1
 
-    def _sweep(self) -> None:
-        """全池扫描：对每个成员打固定局数，只更新败率估计，不进梯度。"""
-        assert self.pool is not None
-        latest = self._latest()
-        with game_kind("sweep"):
-            for member in list(self.pool.members):
-                score = play_match(self.game, latest, member.policy, self.rng, self.cfg.sweep_games, self.scorer)
-                self.pool.add_observations(member.id, self.cfg.sweep_games, 1.0 - score)
-
-    def _oracle_due(self, outer_index: int) -> bool:
-        if self.oracle_period <= 0 or outer_index % self.oracle_period != 0:
-            return False
-        cost = oracle_cost(self.cfg) if self.cfg.oracle == "ppo" else self.cfg.oracle_match_games
-        reserve = self.cfg.oracle_cooldown_rollouts * self.cfg.games_per_rollout
-        return self.ledger.algorithmic_total + cost + reserve <= self.cfg.budget
+    def _oracle_spend(self, roll: int, after: int) -> int:
+        cfg = self.cfg
+        if self.oracle_period <= 0 or (roll + 1) % cfg.outer_rollouts:
+            return 0
+        # Accumulate credit rather than rounding an interval to whole outer steps.
+        credit = (roll + 1) * cfg.games_per_rollout * cfg.oracle_share
+        if credit < (self.n_oracles + 1) * oracle_cost(cfg) * (1 - cfg.oracle_share):
+            return 0
+        cost = oracle_cost(cfg) if cfg.oracle == "ppo" else cfg.oracle_match_games
+        reserve = max(1, cfg.oracle_cooldown_rollouts * cfg.games_per_rollout)
+        return cost if after + cost + reserve <= cfg.budget else 0
 
     def _insert_oracle(self, roll: int) -> None:
         assert self.pool is not None
@@ -217,6 +227,7 @@ class TrainingRun:
                    match_loss = loss, lower_bound_norm = lower, lower_bound = lower * self.span)
         if self.exact_env:
             rec["exploitability"] = full_exploitability(self.game, latest)
+        append_jsonl(self.events, dict(games = self.ledger.algorithmic_total, member = member_id, evicted = evicted))
         append_jsonl(self.oracle_path, rec)
 
     def _outer_boundary(self, roll: int, latest_table: Any | None) -> dict[str, Any]:
@@ -224,25 +235,22 @@ class TrainingRun:
         rec: dict[str, Any] = {}
         if self.mixtures is not None and self.pool is not None:
             # 先在结账、入池与淘汰之前捕获 (latest, w)
-            table = latest_table if latest_table is not None else to_tabular(self.game, self._latest())
+            table = latest_table if latest_table is not None else fast_tabular(self.game, self._latest())
             self.mixtures.update(table, self._members(), self.pool.output().field[:-1].tolist())
             if self.mixture_pending:
                 rec.update(self.mixtures.evaluate())
         self.mixture_pending = False
-        if self.cfg.proximal != "none":
+        if self.cfg.proximal in ("shaping", "kl"):
             self.learner.snapshot_anchor()
         if self.cfg.mirror_refresh == "outer":
             self.mirror_snapshot = self._latest()
-        # 预算用完后不再有后续训练，入池、扫描与 oracle 都没有意义
+        # 预算用完后不再有后续训练，入池与 oracle 都没有意义
         if self.pool is None or self.ledger.algorithmic_total >= self.cfg.budget:
             return rec
         self.pool.end_outer_step()
-        sweep_cost = self.cfg.sweep_games * len(self.pool.members)
-        if self.cfg.detection == "sweep" and self.ledger.algorithmic_total + sweep_cost < self.cfg.budget:
-            self._sweep()
         if self.cfg.snapshots_keep > 0:
             self._add_snapshot()
-        if self._oracle_due((roll + 1) // self.cfg.outer_rollouts):
+        if self._oracle_spend(roll, self.ledger.algorithmic_total):
             self._insert_oracle(roll)
         self.cache.retain(set(self.pool.ids))
         return rec
@@ -251,7 +259,7 @@ class TrainingRun:
     def _rollout(self, roll: int) -> dict[str, Any]:
         cfg = self.cfg
         games_before = self.ledger.algorithmic_total
-        if self.hooks.reset_at_rollout == roll and self.hooks.initial_state is not None:
+        if self.reset_at == roll and self.hooks.initial_state is not None:
             self.learner.load_state(self.hooks.initial_state)
             if cfg.proximal != "none":
                 self.learner.snapshot_anchor()
@@ -259,40 +267,76 @@ class TrainingRun:
         lr = learning_rate(cfg, games_before)
         self.learner.set_lr(lr)
         games = min(cfg.games_per_rollout, cfg.budget - games_before)
+        after = games_before + games
+        through = after + self._oracle_spend(roll, after)
+        # A target inside a rollout must use the last completed policy, never the next update.
+        if self.schedule.checkpoint_due(games_before, after - 1):
+            self._save_checkpoint()
+        due = self.schedule.due(games_before, through, roll) or self.schedule.checkpoint_due(games_before, through)
+        truth = self._wants_exact_losses(roll) or (
+            due and self.pool is not None and cfg.exact_loss_every >= 0 and cfg.env in EXACT_LOSS_ENVS)
+        pre = None
+        if truth and self.pool is not None:
+            # Consecutive observations can reuse the last post-update table's losses.
+            if self.last_exact is not None and list(self.last_exact) == self.pool.ids and self.reset_at != roll:
+                pre = self.last_exact
+            else:
+                pre = self._exact_losses(fast_tabular(self.game, self._latest()))
         t0 = time.perf_counter()
-        data = collect_rollout(self.game, self.learner, self.pool, self.mirror_snapshot, self.rng, self.scorer, games)
+        if cfg.proximal == "mmd":
+            self.learner.snapshot_anchor()
+        data = collect_rollout(self.game, self.learner, self.pool, self.mirror_snapshot, self.rng, self.scorer, games,
+                               both_seats = cfg.both_seats, shaping = cfg.proximal == "shaping",
+                               exact = pre if cfg.loss_estimator == "exact" else None, normalize_field = cfg.normalize_field)
         if cfg.proximal == "shaping":
             self.learner.apply_shaping(data.steps, cfg.eta, data.field_mass)
         metrics = self.learner.update(data.steps, data.field_mass)
-        self.learner_games += games
+        if cfg.proximal == "ema":
+            self.learner.move_magnet(cfg.ema_rate)
+        self.learner_games += games - data.probes
         # rollout_s 只含采样与 PPO 更新，不含评估与外环事件
         rec: dict[str, Any] = dict(
             roll = roll, games = self.ledger.algorithmic_total, total_games = self.ledger.total,
             learner_games = self.learner_games, ent_coef = self.learner.ent_coef, lr = lr, **metrics,
             rollout_s = time.perf_counter() - t0, winrate = float(np.mean(data.scores)),
-            proximal_proxy = self.learner.proximal_proxy(data.steps, cfg.eta, data.field_mass)
-            if cfg.proximal != "none" else 0.0,
+            proximal_proxy = cfg.eta * metrics.get("anchor_kl", 0.0), probe_games = data.probes,
+            games_through = through, batch_games = games,
         )
-        if self.hooks.probe is not None:
+        if self.hooks.probe is not None and ((roll + 1) % self.hooks.probe_every == 0 or after == cfg.budget):
             rec.update(self.hooks.probe(roll, self._latest()))
-        due = self.schedule.due(games_before, self.ledger.algorithmic_total, roll)
         latest_table = None
         exact: dict[str, float] | None = None
         if self.pool is not None:
-            if self._wants_exact_losses(roll):
-                latest_table = to_tabular(self.game, self._latest())
+            if truth:
+                latest_table = fast_tabular(self.game, self._latest())
                 exact = self._exact_losses(latest_table)
+            self.last_exact = exact
             rec.update(self.pool.end_rollout(exact if cfg.loss_estimator == "exact" else None))
-            if exact is not None:
+            rec["no_gradient_share"] = (data.probes + rec["no_gradient_share"] * (games - data.probes)) / games
+            if exact is not None and pre is not None:
+                rec["pool_train_true"] = list(pre.values())
+                target = self.hooks.sleeper_id
+                if target and self.reset_at is None:
+                    self.suppressed = self.suppressed + 1 if exact[target] <= 0.5 else 0
+                    if (self.suppressed >= 3 + self.hooks.suppression
+                            and after + self.hooks.recovery * cfg.games_per_rollout <= cfg.budget):
+                        self.reset_at = roll + 1
+                        rec["suppression_confirmed"] = True
                 rec["pool_losses_true"] = list(exact.values())
             if exact is not None or due:
                 rec.update(self.pool.snapshot())
+                rec.update(data.training)
         if due:
             if latest_table is None and self.exact_env:
-                latest_table = to_tabular(self.game, self._latest())
+                latest_table = fast_tabular(self.game, self._latest())
             rec.update(self._evaluate(roll, latest_table, exact))
+            if cfg.gradient_diagnostics and latest_table is not None:
+                probs = latest_table.action_probability_array
+                rec["infoset_entropy"] = float(-(probs * np.log(probs.clip(min = 1e-30))).sum(axis = 1).mean())
         if (roll + 1) % cfg.outer_rollouts == 0 or self.ledger.algorithmic_total >= cfg.budget:
             rec.update(self._outer_boundary(roll, latest_table))
+        if through != self.ledger.algorithmic_total:
+            raise RuntimeError("rollout and oracle accounting disagree")
         return rec
 
     def run(self) -> dict[str, Any]:
@@ -312,7 +356,7 @@ class TrainingRun:
         torch.save(self.learner.net.state_dict(), self.out_dir / "final.pt")
         summary = dict(rollouts = roll, games = self.ledger.algorithmic_total, total_games = self.ledger.total,
                        learner_games = self.learner_games, breakdown = dict(self.ledger.counts),
-                       n_oracles = self.n_oracles, oracle_period_outer = self.oracle_period,
+                       reset_at = self.reset_at, n_oracles = self.n_oracles, oracle_period_outer = self.oracle_period,
                        elapsed_s = time.time() - t0)
         write_json(self.out_dir / "run_summary.json", summary)
         return summary

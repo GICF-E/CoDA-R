@@ -19,6 +19,7 @@ import torch
 
 from experiment.common.io_util import append_jsonl, load_json, load_jsonl, write_json, write_summary
 from experiment.common.plotting import save_figure, subplots
+from experiment.common.progress import advance
 from experiment.common.runner import CellSpec, RunOptions, done_records, prepare_output, require_complete, run_cells
 from experiment.common.stats import bootstrap_iqm, history_forgetting
 from experiment.experiments.cells import run_train_cell, train_spec
@@ -27,13 +28,12 @@ from experiment.experiments.protocol import MAIN_BUDGET, SCALE_GAMES, SCALE_SEED
 from experiment.experiments.tuning import load_selected
 from experiment.neural.config import RunConfig, config_from_dict
 from experiment.neural.envs import load_game, make_scorer, obs_and_action_size
-from experiment.neural.exact_large import ExactEvaluator
 from experiment.neural.mlp import SmallMLP
 from experiment.neural.play import play_match
 from experiment.neural.policies import MixtureActor, frozen_actor
 
-SCALE_METHODS = ("selfplay", "rnad", "mmd", "pfsp", "coda_r", "psro")
-# 精确评估的 checkpoint：预算这些比例处最近的一个。末段三个点 (0.8B, 0.9B, B) 的平均与最大值给出 tail_mean / tail_worst
+SCALE_METHODS = ("selfplay", "rnad", "mmd", "emag", "pfsp", "coda_r", "psro")
+# 精确评估的 checkpoint：预算这些比例处已完成的最新策略。末段三个点 (0.8B, 0.9B, B) 的平均与最大值给出 tail_mean / tail_worst
 EVAL_FRACTIONS = (1 / 64, 1 / 16, 1 / 4, 0.8, 0.9, 1.0)
 TAIL_FRACTIONS = (0.8, 0.9, 1.0)
 CROSSPLAY_GAMES = 1000
@@ -46,11 +46,11 @@ HISTORY_MARGIN = 0.05
 # -------- checkpoint --------
 def _checkpoints(cell_dir: Path) -> list[tuple[int, Path]]:
     paths = sorted((cell_dir / "ckpts").glob("games_*.pt"))
-    return [(int(p.stem.split("_")[1]), p) for p in paths if int(p.stem.split("_")[1]) > 0]
+    return [(int(p.stem.split("_")[1]), p) for p in paths if int(p.stem.split("_")[1]) >= 0]
 
 
-def _nearest(checkpoints: list[tuple[int, Path]], target: float) -> tuple[int, Path]:
-    return min(checkpoints, key = lambda item: abs(np.log(item[0]) - np.log(target)))
+def _held_checkpoint(checkpoints: list[tuple[int, Path]], target: float) -> tuple[int, Path]:
+    return max((item for item in checkpoints if item[0] <= target), key = lambda item: item[0])
 
 
 def load_nets(cfg: RunConfig, path: Path) -> tuple[list[SmallMLP], np.ndarray]:
@@ -77,8 +77,10 @@ def _actor(nets: list[SmallMLP], weights: np.ndarray) -> Any:
 def _train_specs(out_root: Path, smoke: bool) -> list[CellSpec]:
     selected = load_selected(out_root, smoke)[SCALE_SOURCE_GAME]
     seeds = SMOKE_SEEDS if smoke else SCALE_SEEDS
-    return [train_spec(build_config(method, env, seed, MAIN_BUDGET, selected[method]), smoke, method = method,
-                       deployment = deployment(method))
+    points = 3 if smoke else HISTORY_POINTS
+    fractions = tuple(sorted(set(EVAL_FRACTIONS) | {j / points for j in range(1, points + 1)}))
+    return [train_spec(build_config(method, env, seed, MAIN_BUDGET, selected[method], checkpoint_fractions = fractions),
+                       smoke, method = method, deployment = deployment(method))
             for env in SCALE_GAMES for method in SCALE_METHODS for seed in seeds]
 
 
@@ -112,6 +114,7 @@ def _train_records(out_root: Path) -> dict[str, dict[str, Any]]:
 def run_exact_eval_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     """一个 (游戏, 方法)：构造一次遍历器，对每个 seed 的选定 checkpoint 做全树精确评估。"""
     source = cell_dir.parent.parent / "scale-train"
+    from experiment.neural.exact_large import ExactEvaluator
     evaluator = ExactEvaluator(payload["env"])
     path_out = cell_dir / "exact.jsonl"
     path_out.unlink(missing_ok = True)
@@ -119,7 +122,7 @@ def run_exact_eval_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, An
     for train in payload["train"]:
         cfg = config_from_dict(train["config"])
         checkpoints = _checkpoints(source / train["cell_id"])
-        targets = {fraction: _nearest(checkpoints, fraction * cfg.budget) for fraction in payload["fractions"]}
+        targets = {fraction: _held_checkpoint(checkpoints, fraction * cfg.budget) for fraction in payload["fractions"]}
         results: dict[Path, dict[str, float]] = {}
         for fraction, (games, path) in targets.items():
             if path not in results:
@@ -129,6 +132,7 @@ def run_exact_eval_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, An
                                      eval_s = time.time() - t0)
                 n_evals += 1
             append_jsonl(path_out, dict(seed = cfg.seed, fraction = fraction, games = games, **results[path]))
+            advance()
     return dict(n_evals = n_evals, n_runs = len(payload["train"]))
 
 
@@ -188,7 +192,7 @@ def run_scale_eval(options: RunOptions) -> Path:
     records = run_cells(specs, run_exact_eval_cell, replace(options, workers = 1, cell_threads = os.cpu_count() or 1))
     by_cell = _eval_rows(out, records)
     lines = ["# scale-eval：全树精确 exploitability（exp-a-spiel）", "",
-             f"checkpoint 取预算 {list(EVAL_FRACTIONS)} 处最近的一个；tail_mean / tail_worst 为 {list(TAIL_FRACTIONS)} "
+             f"checkpoint 取预算 {list(EVAL_FRACTIONS)} 处已完成的最新策略；tail_mean / tail_worst 为 {list(TAIL_FRACTIONS)} "
              "三个点的平均与最大值。收益为 +-1，单位与 OpenSpiel 的 exploitability 相同。", "",
              "| Environment | Method | Deploy | n | tail_mean | tail_worst | at_budget |", "|---|---|---|---:|---|---|---|"]
     table: dict[str, Any] = {}
@@ -219,7 +223,9 @@ def run_crossplay(options: RunOptions) -> Path:
     n_games = 8 if options.smoke else CROSSPLAY_GAMES
     rng = np.random.default_rng(0)
     scores: dict[str, dict[str, list[float]]] = {}
-    for env in SCALE_GAMES:
+    players = len(train_specs) // len(SCALE_GAMES)
+    games = n_games * players * (players - 1) // 2
+    for env in options.progress.steps(SCALE_GAMES, games) if options.progress else SCALE_GAMES:
         game = load_game(env)
         scorer = make_scorer(game)
         policies = []
@@ -256,7 +262,7 @@ def run_history_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     checkpoints = _checkpoints(cell_dir.parent.parent / "scale-train" / payload["train"])
     picked: list[tuple[int, Path]] = []
     for fraction in payload["fractions"]:
-        item = _nearest(checkpoints, fraction * cfg.budget)
+        item = _held_checkpoint(checkpoints, fraction * cfg.budget)
         if item not in picked:
             picked.append(item)
     game = load_game(cfg.env)

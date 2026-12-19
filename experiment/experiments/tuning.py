@@ -1,6 +1,6 @@
 """两阶段调参。
 
-阶段 1：每种方法 9 个配置 x 3 个调参 seed，预算 B / 4（熵按 B / 4 自洽退火），按 tail_mean 的 seed 均值排序。
+阶段 1：每种方法 15 个配置 x 3 个调参 seed，预算 B / 4（熵按 B / 4 自洽退火），按 tail_mean 的 seed 均值排序。
 阶段 2：前 2 名在同样的调参 seed 上用完整预算 B 复核，取更好的一个写入 selected.json。
 tune-a 调不依赖其它方法的方法；tune-b 的带池方法沿用 tune-a 中 R-NaD-PPO 选出的 eta，所以必须在 tune-a 之后运行。
 调参 seed 不进入主实验统计。
@@ -13,7 +13,7 @@ from typing import Any
 import numpy as np
 
 from experiment.common.io_util import load_json, write_json, write_summary
-from experiment.common.runner import CellSpec, RunOptions, prepare_output, require_complete, run_cells
+from experiment.common.runner import CellSpec, RunOptions, prepare_output, protocol_id, require_complete, run_cells
 from experiment.experiments.cells import run_train_cell, train_spec
 from experiment.experiments.methods import (
     INHERITS_ETA,
@@ -37,13 +37,20 @@ def selected_path(out_root: Path, stage: str) -> Path:
     return out_root / f"tune-{stage}" / SELECTED
 
 
+def _selected(path: Path, smoke: bool) -> dict[str, Any]:
+    data = load_json(path)
+    if data.get("protocol") != protocol_id() or data.get("smoke") != smoke:
+        raise ValueError(f"Stale or incompatible selection in {path}. Rerun tuning in a fresh output root.")
+    return data["selected"]
+
+
 def load_selected(out_root: Path, smoke: bool) -> dict[str, dict[str, dict[str, Any]]]:
     """合并 tune-a 与 tune-b 的选择：{env: {method: params}}。冒烟时缺失则退回各方法网格的第一个配置。"""
     merged: dict[str, dict[str, dict[str, Any]]] = {}
     for stage, methods in STAGES.items():
         path = selected_path(out_root, stage)
         if path.is_file():
-            for env, by_method in load_json(path)["selected"].items():
+            for env, by_method in _selected(path, smoke).items():
                 merged.setdefault(env, {}).update(by_method)
         elif smoke:
             for env in MAIN_GAMES:
@@ -63,12 +70,12 @@ def _inherited(stage: str, out_root: Path, smoke: bool) -> dict[str, float]:
         if smoke:
             return {env: grid("rnad", env)[0]["eta"] for env in MAIN_GAMES}
         raise FileNotFoundError(f"{path} is missing; run tune-a first")
-    return {env: float(by_method["rnad"]["eta"]) for env, by_method in load_json(path)["selected"].items()}
+    return {env: float(by_method["rnad"]["eta"]) for env, by_method in _selected(path, smoke).items()}
 
 
 def _spec(method: str, env: str, seed: int, budget: int, params: dict[str, Any], stage: int, smoke: bool) -> CellSpec:
     label = f"{title(method)} [{params_label(params)}]"
-    cfg = build_config(method, env, seed, budget, params, label = label)
+    cfg = build_config(method, env, seed, budget, params, label = label, evaluate_mixtures = False)
     return train_spec(cfg, smoke, method = method, tune_stage = stage, params = params, deployment = deployment(method))
 
 
@@ -117,7 +124,11 @@ def _write_report(out: Path, stage: str, first: dict[tuple[str, str], list[tuple
 def run_tuning(stage: str, options: RunOptions) -> Path:
     out = prepare_output(options)
     eta = _inherited(stage, out.parent, options.smoke)
+    (out / SELECTED).unlink(missing_ok = True)
     specs1 = _stage1_specs(stage, eta, options.smoke)
+    if options.progress:
+        options.progress.reserve_tuning(MAIN_GAMES, TOP_K * len(STAGES[stage]) * len(_seeds(options.smoke)),
+                                        specs1[0].payload["config"]["budget"] if options.smoke else MAIN_BUDGET)
     records1 = run_cells(specs1, run_train_cell, options)
     require_complete(specs1, records1)
     first = _ranking(load_results(out, records1))
@@ -129,7 +140,7 @@ def run_tuning(stage: str, options: RunOptions) -> Path:
     selected: dict[str, dict[str, Any]] = {}
     for (env, method), rows in second.items():
         selected.setdefault(env, {})[method] = rows[0][1]
-    write_json(out / SELECTED, dict(stage = stage, selected = selected))
+    write_json(out / SELECTED, dict(stage = stage, selected = selected, protocol = protocol_id(), smoke = options.smoke))
     _write_report(out, stage, first, second, selected)
     return out
 

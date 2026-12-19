@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_ROOT = REPO_ROOT / "experiment" / "outputs"
-SMOKE_ROOT = REPO_ROOT / ".tmp" / "experiment-smoke"
+OUTPUT_ROOT = REPO_ROOT / "experiment" / "outputs-v2"
+SMOKE_ROOT = REPO_ROOT / ".tmp" / "experiment-smoke-v2"
 
 
 def _json_default(obj: Any) -> Any:
@@ -54,7 +54,8 @@ def append_jsonl(path: Path, record: dict[str, Any]) -> None:
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text(encoding = "utf-8").splitlines() if line.strip()]
+    with path.open(encoding = "utf-8") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
 
 
 def repair_jsonl_tail(path: Path) -> None:

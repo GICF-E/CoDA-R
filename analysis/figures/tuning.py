@@ -10,7 +10,7 @@ from analysis.data import Outputs
 from analysis.plots import figure
 from analysis.style import MAIN_ENVS, env_title
 from experiment.common.plotting import get_pyplot, save_figure
-from experiment.experiments.methods import CODA_C, ENT_FINALS, METHODS, NFSP_LRS, TUNE_STAGE_A, TUNE_STAGE_B, title
+from experiment.experiments.methods import CODA_C, ENT_FINALS, METHODS, NFSP_LRS, PSRO_ENT, TUNE_STAGE_A, TUNE_STAGE_B, title
 
 Axes = tuple[str, list[float], str, list[float]]
 
@@ -20,8 +20,10 @@ def grid_axes(method: str, env: str) -> Axes:
     spec = METHODS[method]
     if method == "nfsp":
         return "nfsp_lr", sorted(NFSP_LRS), "nfsp_anticipatory", sorted(spec.values)
+    if method == "psro":
+        return "oracle_ent_final", sorted(PSRO_ENT), "oracle_rollouts", sorted(spec.values)
     assert spec.param is not None
-    values = CODA_C[env] if method == "coda_r" else spec.values
+    values = CODA_C if method == "coda_r" else spec.values
     return "ent_final", sorted(ENT_FINALS), spec.param, sorted(float(v) for v in values)
 
 
@@ -62,10 +64,15 @@ def _heatmaps(out: Outputs, dest: Path, stage: str, methods: tuple[str, ...]) ->
             row, rows, col, cols = grid_axes(method, env)
             by_cell = scores.get((env, method), {})
             grid = np.array([[by_cell.get((r, c), np.nan) for c in cols] for r in rows])
+            if not np.isfinite(grid).any():
+                ax.set_axis_off()
+                continue
             ax.imshow(grid, cmap = "RdYlGn_r", aspect = "auto")
             lo, hi = np.nanmin(grid), np.nanmax(grid)
             for a in range(len(rows)):
                 for b in range(len(cols)):
+                    if not np.isfinite(grid[a, b]):
+                        continue
                     # 色板两端颜色很深，上面用白字
                     extreme = hi > lo and abs((grid[a, b] - lo) / (hi - lo) - 0.5) > 0.32
                     ax.text(b, a, f"{grid[a, b]:.3g}", ha = "center", va = "center", fontsize = 6.5,

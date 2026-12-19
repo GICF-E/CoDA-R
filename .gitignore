@@ -1,5 +1,7 @@
 experiment/outputs/
 analysis/outputs/
+experiment/outputs-v2/
+analysis/outputs-v2/
 .tmp/
 
 __pycache__/
@@ -29,13 +31,13 @@ paper/*.synctex.gz
 paper/*.xdv
 paper/build/
 
-ICLR/*.aux
-ICLR/*.bbl
-ICLR/*.blg
-ICLR/*.fdb_latexmk
-ICLR/*.fls
-ICLR/*.log
-ICLR/*.out
-ICLR/*.synctex.gz
-ICLR/*.xdv
-ICLR/build/
+ICML/*.aux
+ICML/*.bbl
+ICML/*.blg
+ICML/*.fdb_latexmk
+ICML/*.fls
+ICML/*.log
+ICML/*.out
+ICML/*.synctex.gz
+ICML/*.xdv
+ICML/build/

@@ -143,12 +143,19 @@ def diag_tail_summary(out: Outputs, dest: Path) -> list[str]:
 
 # -------- M1 漏洞注入 --------
 def attacker_traces(cells: list[CellResult]) -> tuple[np.ndarray, np.ndarray]:
-    """攻击者 A 的真实败率与训练系数，逐 rollout、对 seed 取均值。"""
+    """Align the training-time loss and weight to each confirmed reset."""
     losses, fields = [], []
     for c in cells:
-        rows = [h for h in c.history if h.get("roll", -1) >= 0 and h.get("pool_losses_true") and ATTACKER in h["pool_ids"]]
-        losses.append([h["pool_losses_true"][h["pool_ids"].index(ATTACKER)] for h in rows])
-        fields.append([h["pool_field"][h["pool_ids"].index(ATTACKER)] for h in rows])
+        reset = c.summary.get("reset_at", c.meta.get("reset_at"))
+        if reset is None:
+            continue
+        left = reset - int(c.meta["suppression"])
+        right = reset + int(c.meta.get("recovery", 96))
+        rows = [h for h in c.history if left <= h.get("roll", -1) < right and ATTACKER in h.get("pool_ids", [])]
+        losses.append([h.get("pool_train_true", h["pool_losses_true"])[h["pool_ids"].index(ATTACKER)] for h in rows])
+        fields.append([h.get("pool_train_field", h["pool_field"])[h["pool_ids"].index(ATTACKER)] for h in rows])
+    if not losses:
+        return np.array([]), np.array([])
     length = min(len(v) for v in losses)
     return (np.mean([v[:length] for v in losses], axis = 0), np.mean([v[:length] for v in fields], axis = 0))
 
@@ -167,14 +174,16 @@ def vuln_repair(out: Outputs, dest: Path) -> list[str]:
             if not cells:
                 continue
             loss, coef = attacker_traces(cells)
+            if not loss.size:
+                continue
             style = method_style(rule)
-            axes[0, col].plot(np.arange(loss.size), loss, **style.line_kwargs())
-            axes[1, col].plot(np.arange(coef.size), coef, **style.line_kwargs())
+            axes[0, col].plot(np.arange(loss.size) - DEFAULT_SUPPRESSION, loss, **style.line_kwargs())
+            axes[1, col].plot(np.arange(coef.size) - DEFAULT_SUPPRESSION, coef, **style.line_kwargs())
             for ax in axes[:, col]:
-                ax.axvline(int(cells[0].meta["reset_at"]), color = "0.5", linestyle = ":", linewidth = 0.8)
+                ax.axvline(0, color = "0.5", linestyle = ":", linewidth = 0.8)
         axes[0, col].axhline(0.5, color = "0.7", linewidth = 0.6)
         axes[0, col].set(title = env_title(env))
-        axes[1, col].set_xlabel("rollout")
+        axes[1, col].set_xlabel("rollouts relative to reset")
     axes[0, 0].set_ylabel("true loss rate vs attacker A")
     axes[1, 0].set_ylabel("A's training weight")
     shared_legend(fig, axes, ncol = 7)
@@ -267,7 +276,8 @@ def hidden_hole(out: Outputs, dest: Path) -> list[str]:
     上：修复时间（漏洞动作的平均概率降到一半以下所需的 rollout 数，seed 中位数；空心标记表示超过一半的 seed 没有修复）
     随漏洞在自博弈下的对手到达概率的变化；下：到达概率最低一档的漏洞动作平均概率。
     """
-    groups = group_by(out.neural("hidden-hole"), lambda r: (r.cfg.env, method_key(r), int(r.meta["band"])))
+    valid = [c for c in out.neural("hidden-hole") if np.isfinite(hole_metrics(c)["initial_mass"])]
+    groups = group_by(valid, lambda r: (r.cfg.env, method_key(r), int(r.meta["band"])))
     made = figure(2, len(ABLATION_ENVS), 8.0, 4.8) if groups else None
     if made is None:
         return []

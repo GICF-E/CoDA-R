@@ -1,15 +1,15 @@
 """一次神经训练运行的完整配置；所有字段都可 JSON 序列化，格子 ID 的哈希由它计算。"""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from experiment.core.pool import DEFAULT_PROBE_GAMES
+
 ALGORITHMS = ("ppo", "psro", "nfsp")
-PROXIMAL_FORMS = ("none", "shaping", "kl")
+PROXIMAL_FORMS = ("none", "shaping", "kl", "mmd", "ema")
 RULES = ("none", "coda_r", "moving_anchor", "pfsp", "uniform", "hedge", "fixed")
 ORACLES = ("none", "ppo", "exact_br")
-# 已有实验完成之后才加入的字段：取默认值时不写进 as_dict，已有格子的配置哈希（格子 ID）因此不变
-LATE_FIELDS = ("lr_final_frac", "oracle_ent_final")
 
 
 @dataclass(frozen = True)
@@ -17,19 +17,26 @@ class RunConfig:
     env: str
     label: str
     seed: int
-    # 算法性对局预算 B：learner、exploiter 训练、入池评估、全池扫描与 PSRO 元矩阵对局都计入
+    # 算法性对局预算 B：learner、exploiter 训练、入池评估、前置探测与 PSRO 元矩阵对局都计入
     budget: int
     algorithm: str = "ppo"
 
     # -------- 网络与 PPO --------
     hidden: int = 128
-    lr: float = 3e-4
+    lr: float = 1e-4
     # learner 的学习率在整个预算上从 lr 线性降到 lr * lr_final_frac；1 = 恒定
-    lr_final_frac: float = 1.0
+    lr_final_frac: float = 0.1
+    lr_power: float = 0.0
+    schedule_budget: int = 0  # 短程诊断可沿用完整预算的退火时钟
+    adv_floor: float = 0.1
+    target_kl: float = 0.01
+    both_seats: bool = True
+    ema_rate: float = 0.01
+    gradient_diagnostics: bool = False
     clip_eps: float = 0.2
     gae_lambda: float = 0.95
     gamma: float = 1.0
-    epochs: int = 4
+    epochs: int = 2
     batch_size: int = 256
     vf_coef: float = 0.5
     max_grad_norm: float = 1.0
@@ -37,8 +44,8 @@ class RunConfig:
     device: str = "cpu"
 
     # -------- 熵日程：g <= anneal_frac * B 时从 ent_start 线性降到 ent_final，之后保持 --------
-    ent_start: float = 0.03
-    ent_final: float = 0.01
+    ent_start: float = 0.1
+    ent_final: float = 0.05
     ent_anneal_frac: float = 0.8
 
     # -------- 原侧近端项 --------
@@ -61,13 +68,11 @@ class RunConfig:
     snapshots_keep: int = 2
     sampling_base: str = "dual"
     detection: str = "probe"
-    sweep_games: int = 64
     eps: float = 0.05
     mirror_floor: float = 0.1
-    member_floor_games: int = 8
-    probe_share: float = 0.25
-    estimator_n0: int = 64
-    reset_k: float = 2.5
+    probe_games: int = DEFAULT_PROBE_GAMES
+    kappa: float = 16.0
+    normalize_field: bool = False
     # ema = 在线估计；exact = 每个 rollout 用全树精确败率覆盖（只作 e_k = 0 的上限）
     loss_estimator: str = "ema"
     freeze_field: bool = False
@@ -76,12 +81,12 @@ class RunConfig:
     oracle: str = "none"
     # oracle 的触发周期由 PPO exploiter 的单次成本与该目标预算占比反推；精确 BR 沿用同一周期
     oracle_share: float = 0.12
-    oracle_rollouts: int = 20
+    oracle_rollouts: int = 10
     oracle_match_games: int = 256
     oracle_ent_warm: float = 0.08
     oracle_ent_cold: float = 0.02
-    # exploiter 的熵终值；None = 沿用 learner 的 ent_final
-    oracle_ent_final: float | None = None
+    oracle_ent_final: float = 0.01
+    br_lr: float = 6e-4
     # 最后这么多个 rollout 不再插入 oracle
     oracle_cooldown_rollouts: int = 48
 
@@ -113,8 +118,23 @@ class RunConfig:
     # 每这么多个 rollout 记录一次成员的精确败率（诊断，0 = 只在评估点记录，-1 = 不记录）
     exact_loss_every: int = 0
     save_checkpoints: bool = False
+    checkpoint_fractions: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
+        if min(self.budget, self.games_per_rollout, self.outer_rollouts, self.epochs, self.batch_size, self.pool_capacity) <= 0:
+            raise ValueError("budgets, capacity and update counts must be positive")
+        if self.oracle_rollouts <= 0 or self.oracle_match_games <= 0 or self.meta_games <= 0 or self.oracle_cooldown_rollouts < 0:
+            raise ValueError("invalid oracle budget")
+        if self.schedule_budget < 0 or any(not 0 < f <= 1 for f in self.checkpoint_fractions):
+            raise ValueError("invalid schedule budget or checkpoint fractions")
+        if self.kappa <= 0 or self.probe_games < 0 or self.probe_games % 2 or self.detection not in ("probe", "none", "post"):
+            raise ValueError("invalid EMA or paired probe configuration")
+        if self.adv_floor < 0 or self.target_kl < 0 or not 0 < self.ema_rate <= 1 or self.lr_power < 0:
+            raise ValueError("invalid learner settings")
+        if not 0 <= self.lr_final_frac <= 1 or not 0 < self.ent_anneal_frac < 1 or not 0 <= self.oracle_share <= 1:
+            raise ValueError("invalid schedule")
+        if self.loss_estimator == "exact" and self.env not in ("kuhn_poker", "leduc_poker", "goofspiel4"):
+            raise ValueError("exact member losses unavailable")
         checks = [
             (self.algorithm, ALGORITHMS), (self.proximal, PROXIMAL_FORMS), (self.rule, RULES), (self.oracle, ORACLES),
             (self.mirror_refresh, ("rollout", "outer")), (self.loss_estimator, ("ema", "exact")),
@@ -132,21 +152,28 @@ class RunConfig:
         return self.algorithm == "ppo" and self.rule != "none"
 
     def as_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        defaults = {f.name: f.default for f in fields(self)}
-        for name in LATE_FIELDS:
-            if payload[name] == defaults[name]:
-                del payload[name]
-        return payload
+        return asdict(self)
 
     def shrunk(self) -> RunConfig:
         """冒烟版本：只验证路径能走通，数字没有意义；oracle 占比调到 1 使每个外环都触发 oracle。"""
         return replace(
             self, budget = 128, hidden = 8, games_per_rollout = 16, epochs = 1, batch_size = 16, outer_rollouts = 2,
             oracle_rollouts = 1, oracle_match_games = 8, oracle_cooldown_rollouts = 1, oracle_share = 1.0, meta_games = 8,
-            sweep_games = 4, eval_points = 2, tail_eval_rollouts = 2, member_floor_games = 1,
+            # Keep the 16 / 32 / 64 arms distinct even in a 16-game smoke rollout.
+            probe_games = min(8, 2 * ((self.probe_games + 15) // 16)),
+            eval_points = 2, tail_eval_rollouts = 2, schedule_budget = 0,
         )
 
 
 def config_from_dict(payload: dict[str, Any]) -> RunConfig:
-    return RunConfig(**payload)
+    # Historical JSON remains readable by analysis, never used for a new run.
+    data = dict(payload)
+    if "estimator_n0" in data:
+        data["kappa"] = data.pop("estimator_n0")
+        for key in ("reset_k", "member_floor_games", "probe_share", "sweep_games"):
+            data.pop(key, None)
+        if data.get("detection") == "sweep":
+            data["detection"] = "none"
+    if "checkpoint_fractions" in data:
+        data["checkpoint_fractions"] = tuple(data["checkpoint_fractions"])
+    return RunConfig(**data)

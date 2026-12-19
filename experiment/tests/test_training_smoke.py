@@ -28,8 +28,8 @@ def test_coda_r_run_stops_exactly_at_budget_and_inserts_oracles(tmp_path: Path):
     assert (tmp_path / "oracles.jsonl").is_file()
 
 
-def test_exact_estimator_and_sweep_paths(tmp_path: Path):
-    for i, extra in enumerate((dict(loss_estimator = "exact"), dict(detection = "sweep"), dict(rule = "pfsp"))):
+def test_exact_estimator_and_post_paths(tmp_path: Path):
+    for i, extra in enumerate((dict(loss_estimator = "exact"), dict(detection = "post"), dict(rule = "pfsp"))):
         cfg = build_config("coda_r", "kuhn_poker", 0, 4_000_000, dict(ent_final = 0.01, eta = 0.1), **extra).shrunk()
         assert run_training(cfg, tmp_path / str(i))["games"] == cfg.budget
 

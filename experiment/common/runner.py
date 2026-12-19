@@ -1,7 +1,7 @@
 """格子运行器：配置哈希定 ID、按格子续跑、可选多进程并行。
 
 一个格子 = 一个可 JSON 序列化的 payload 加一个顶层函数 fn(payload, cell_dir) -> summary。
-格子 ID 含 payload 的哈希，配置有任何改动时续跑都不会误用旧结果（代码改动不在哈希里，需要不带 --resume 重跑）。
+格子 ID 含 payload 的哈希，配置有任何改动时续跑都不会误用旧结果。
 cells.jsonl 每完成一个格子追加一行状态；同一 ID 只认最后一行。
 并行时每个格子独占一个子进程：子进程异常退出只重跑这一个格子，不影响其它格子。
 """
@@ -11,26 +11,49 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import time
 import traceback
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
+from importlib.metadata import version
 from multiprocessing import get_context
 from multiprocessing.connection import _ConnectionBase, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, TypeAlias
 
 import torch
 
-from experiment.common.io_util import append_jsonl, load_jsonl, log, repair_jsonl_tail
+from experiment.common.io_util import append_jsonl, load_json, load_jsonl, log, repair_jsonl_tail, write_json
+from experiment.common.progress import Progress, counting
 
 CellFn = Callable[[dict[str, Any], Path], dict[str, Any]]
 # Pipe() 在 Windows 上返回 PipeConnection、其它平台返回 Connection，两者的公共基类是 _ConnectionBase
 ResultConn: TypeAlias = "_ConnectionBase[dict[str, Any], dict[str, Any]]"
 # 一个格子的子进程异常退出（崩溃、被系统杀掉）时最多尝试的总次数
 MAX_CELL_ATTEMPTS = 3
+
+
+@lru_cache(maxsize = 1)
+def protocol_id() -> str:
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for folder in ("", "common", "core", "neural", "experiments", "theory"):
+        for path in sorted((root / folder).glob("*.py")):
+            digest.update(path.relative_to(root).as_posix().encode())
+            digest.update(path.read_text(encoding = "utf-8").encode())
+    digest.update(sys.version.encode())
+    for package in ("numpy", "torch", "scipy", "open-spiel"):
+        digest.update(version(package).encode())
+    # Only the audited display-only revision may resume the previous 64-probe runs.
+    # The key includes every source file above and the full runtime version tuple.
+    fingerprint = digest.hexdigest()
+    aliases = root / "compatible_protocols.json"
+    return load_json(aliases).get(fingerprint, fingerprint[:16]) if aliases.is_file() else fingerprint[:16]
 
 
 @dataclass(frozen = True)
@@ -42,6 +65,7 @@ class RunOptions:
     workers: int = 1
     # 每个格子子进程的线程数（torch 与 OpenMP）；> 1 时即使 workers = 1 也在子进程里运行
     cell_threads: int = 1
+    progress: Progress | None = None
 
 
 @dataclass(frozen = True)
@@ -52,7 +76,8 @@ class CellSpec:
 
     @property
     def cell_id(self) -> str:
-        digest = hashlib.sha1(json.dumps(self.payload, sort_keys = True, default = str).encode("utf-8")).hexdigest()
+        data = json.dumps(self.payload, sort_keys = True, default = str)
+        digest = hashlib.sha256((protocol_id() + data).encode()).hexdigest()
         return f"{self.name}_{digest[:8]}"
 
 
@@ -60,6 +85,11 @@ def prepare_output(options: RunOptions) -> Path:
     """不续跑时清空格子记录（格子目录在重跑时各自覆盖）；续跑时只修复中断留下的半行。"""
     out = options.out
     out.mkdir(parents = True, exist_ok = True)
+    manifest = out / "protocol.json"
+    current = dict(protocol = protocol_id(), smoke = options.smoke)
+    if options.resume and (out / "cells.jsonl").exists() and (not manifest.exists() or load_json(manifest) != current):
+        raise ValueError(f"{out}: incompatible experiment version or smoke flag. Choose a fresh --output-root.")
+    write_json(manifest, current)
     if options.resume:
         repair_jsonl_tail(out / "cells.jsonl")
     else:
@@ -87,9 +117,11 @@ def _execute(fn: CellFn, payload: dict[str, Any], cell_dir: Path, redirect: bool
             return dict(status = "error", error = f"{type(exc).__name__}: {exc}", elapsed_s = time.time() - t0)
 
 
-def _cell_process(fn: CellFn, payload: dict[str, Any], cell_dir: Path, conn: ResultConn, threads: int) -> None:
+def _cell_process(fn: CellFn, payload: dict[str, Any], cell_dir: Path, conn: ResultConn,
+                  threads: int, counter: Any = None) -> None:
     torch.set_num_threads(threads)
-    conn.send(_execute(fn, payload, cell_dir, redirect = True))
+    with counting(counter):
+        conn.send(_execute(fn, payload, cell_dir, redirect = True))
     conn.close()
 
 
@@ -115,9 +147,13 @@ def _run_parallel(todo: list[CellSpec], fn: CellFn, options: RunOptions,
             while pending and len(running) < options.workers:
                 spec, attempt = pending.popleft()
                 receiver, sender = context.Pipe(duplex = False)
+                counter = context.RawValue("q", 0) if options.progress else None
                 process = context.Process(target = _cell_process,
-                                          args = (fn, spec.payload, options.out / spec.cell_id, sender, options.cell_threads))
+                                          args = (fn, spec.payload, options.out / spec.cell_id, sender,
+                                                  options.cell_threads, counter))
                 process.start()
+                if options.progress:
+                    options.progress.start(spec.cell_id, counter)
                 # 父进程不再持有写端，子进程一旦退出，读端立即可读（得到结果或 EOF）
                 sender.close()
                 running.append(_Running(spec, attempt, process, receiver, time.time()))
@@ -136,7 +172,8 @@ def _run_parallel(todo: list[CellSpec], fn: CellFn, options: RunOptions,
                     continue
                 code = r.process.exitcode
                 if r.attempt < MAX_CELL_ATTEMPTS:
-                    log(f"{r.spec.cell_id}: worker exited abnormally (exit code {code}); "
+                    report = options.progress.message if options.progress else log
+                    report(f"{r.spec.cell_id}: worker exited abnormally (exit code {code}); "
                         f"retry {r.attempt + 1}/{MAX_CELL_ATTEMPTS}")
                     pending.appendleft((r.spec, r.attempt + 1))
                 else:
@@ -151,26 +188,44 @@ def _run_parallel(todo: list[CellSpec], fn: CellFn, options: RunOptions,
 def run_cells(specs: list[CellSpec], fn: CellFn, options: RunOptions) -> dict[str, dict[str, Any]]:
     """运行尚未完成的格子，返回这批格子的最新记录（含以前已完成的）。fn 必须是模块顶层函数。"""
     out = options.out
-    done = {cid for cid, r in latest_records(out).items() if r.get("status") == "done"}
+    records = latest_records(out)
+    progress = options.progress
+    if progress:
+        progress.workers = options.workers
+        progress.plan(specs, records)
+        progress.draw()
+    done = {cid for cid, r in records.items() if r.get("status") == "done"}
     todo = [spec for spec in specs if spec.cell_id not in done]
     n_done = len(specs) - len(todo)
     if options.max_cells is not None:
         todo = todo[:options.max_cells]
-    log(f"{out.name}: {len(specs)} cells, {n_done} already done, running {len(todo)} with {options.workers} worker(s)"
-        + (f" of {options.cell_threads} threads" if options.cell_threads > 1 else ""))
+    if not progress:
+        log(f"{out.name}: {len(specs)} cells, {n_done} already done, running {len(todo)} with {options.workers} worker(s)"
+            + (f" of {options.cell_threads} threads" if options.cell_threads > 1 else ""))
     n_finished = 0
 
     def finish(spec: CellSpec, result: dict[str, Any]) -> None:
         nonlocal n_finished
         n_finished += 1
         append_jsonl(out / "cells.jsonl", dict(cell_id = spec.cell_id, name = spec.name, payload = spec.payload, **result))
+        if progress:
+            progress.finish(spec.cell_id, result)
+            if result["status"] != "done":
+                progress.message(f"{spec.cell_id} FAILED ({result['error']})")
+            return
         state = "done" if result["status"] == "done" else f"FAILED ({result['error']})"
         log(f"[{n_finished}/{len(todo)}] {spec.cell_id}: {state} in {result['elapsed_s'] / 60:.1f} min")
 
     if options.workers <= 1 and options.cell_threads <= 1:
         for i, spec in enumerate(todo, start = 1):
-            log(f"[{i}/{len(todo)}] start {spec.cell_id}")
-            finish(spec, _execute(fn, spec.payload, out / spec.cell_id, redirect = False))
+            counter = SimpleNamespace(value = 0) if progress else None
+            if progress:
+                progress.start(spec.cell_id, counter)
+            else:
+                log(f"[{i}/{len(todo)}] start {spec.cell_id}")
+            with counting(counter):
+                result = _execute(fn, spec.payload, out / spec.cell_id, redirect = progress is not None)
+            finish(spec, result)
     else:
         _run_parallel(todo, fn, options, finish)
     records = latest_records(out)

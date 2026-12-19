@@ -4,26 +4,38 @@
 % 中文草稿必须用 xelatex 编译（xelatex -> bibtex -> xelatex -> xelatex），
 % xeCJK 不支持 pdflatex。英文终稿时删除下面"中文支持"一节即可回到官方 pdflatex 流程。
 \documentclass{article}
-\usepackage{iclr2027_conference,times}
 
-% 左侧灰色行号是 ICLR 官方模板在投稿模式下的要求（审稿人按行号提意见），
-% 终稿加 \iclrfinalcopy 后自动消失。本地修改时想暂时隐藏，取消下一行注释即可，投稿前记得恢复。
-% \renewcommand{\iclrruler}[1]{}
+% ICML 官方示例推荐（可选）的宏包
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+
+% float 必须在 hyperref 之前、algorithm（由 icml2027 加载）必须在 hyperref 之后，否则锚点重名
+\usepackage{float}
+\usepackage{hyperref}
+% 让 hyperref 与 algorithmic 配合得更好
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+% 投稿版：匿名、带行号与 "Under review" 脚注。
+% 录用后的终稿改用 \usepackage[accepted]{icml2027}，arXiv 版用 [preprint]。
+\usepackage{icml2027}
+
+% 左侧灰色行号是 ICML 官方模板在投稿模式下的要求（审稿人按行号提意见），
+% 终稿用 [accepted] 后自动消失。本地修改时想暂时隐藏，取消下一行注释即可，投稿前记得恢复。
+% \renewcommand{\icmlruler}[1]{}
 
 \usepackage{amsmath,amssymb,amsthm,mathtools,bm}
-\usepackage{booktabs}
 \usepackage{multirow}
-\usepackage{graphicx}
 \usepackage{xcolor}
-\usepackage{float}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta}
-\usepackage{algorithm}
-\usepackage[noend]{algpseudocode}
 \floatname{algorithm}{算法}
-\algrenewcommand\algorithmicrequire{\textbf{输入：}}
-% 附录浮动体用 [!htbp] 让 LaTeX 自行填页，section 边界用 \FloatBarrier 拦住，避免 [H] 造成的整页空白
-\usepackage[section]{placeins}
+\renewcommand{\algorithmicrequire}{\textbf{输入：}}
+% algorithmic（由 icml2027 加载）默认用花括号包住注释，这里改为右对齐的三角形注释
+\renewcommand{\algorithmiccomment}[1]{\hfill$\triangleright$~#1}
+% 附录浮动体用 [!htbp] 让 LaTeX 自行填页，附录各 section 前用 \FloatBarrier 拦住，避免 [H] 造成的整页空白。
+% 不用 [section] 选项，因为它会在双栏正文的每个 section 处强制清空浮动体
+\usepackage{placeins}
 \renewcommand{\topfraction}{0.9}
 \renewcommand{\bottomfraction}{0.8}
 \renewcommand{\textfraction}{0.08}
@@ -38,12 +50,12 @@
 \setlength{\@fpbot}{0pt plus 1fil}
 \makeatother
 
-% hyperref 必须在浮动体相关的宏包之后加载，否则锚点重名
-\usepackage{hyperref}
-\usepackage{url}
-
 % -------- 中文支持（仅草稿阶段） --------
 \usepackage{xeCJK}
+% xeCJK 加载的 fontspec 会让 times 宏包失效、西文回退为 Latin Modern；这里用 Times 克隆字体对应 times 宏包的衬线/无衬线/等宽三族
+\setmainfont{TeX Gyre Termes}
+\setsansfont{TeX Gyre Heros}
+\setmonofont{TeX Gyre Cursor}
 \setCJKmainfont{SimSun}[BoldFont = SimHei, ItalicFont = KaiTi]
 \setCJKsansfont{Microsoft YaHei}
 \setCJKmonofont{FangSong}
@@ -51,8 +63,8 @@
 \XeTeXlinebreakskip = 0pt plus 1pt
 
 \renewcommand{\proofname}{证明}
-% ICLR 样式把摘要标题写死为 Abstract，这里仅替换标题文字，其余排版与样式文件一致
-\renewenvironment{abstract}{\vskip.075in\centerline{\large\sc 摘要}\vspace{0.5ex}\begin{quote}}{\par\end{quote}\vskip 1ex}
+% ICML 样式把摘要标题写死为 Abstract，这里仅替换标题文字，其余排版与样式文件一致
+\renewenvironment{abstract}{\centerline{\large\bf 摘要}\vspace{-0.12in}\begin{quote}}{\par\end{quote}\vskip 0.12in}
 
 % -------- 定理环境 --------
 \theoremstyle{plain}
@@ -104,16 +116,30 @@
 \newcommand{\ovSelfPlay}{自博弈}
 \newcommand{\ovThreshold}{阈值}
 
-\title{Coupled Dual-Adversarial Regularized Self-Play}
+% 第一页之后每页的页眉标题
+\icmltitlerunning{Coupled Dual-Adversarial Regularized Self-Play}
 
-% Authors must not appear in the submitted version. They are hidden
-% as long as the \iclrfinalcopy macro below remains commented out.
-\author{Anonymous Authors}
-
-%\iclrfinalcopy % Uncomment for camera-ready version, but NOT for submission.
 \begin{document}
 
-\maketitle
+\twocolumn[
+  \icmltitle{Coupled Dual-Adversarial Regularized Self-Play}
+
+  % 未加 [accepted] 或 [preprint] 时，样式文件会把作者列表替换为 "Anonymous Authors"
+  \begin{icmlauthorlist}
+    \icmlauthor{Anonymous Author}{anon}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{anon}{Anonymous Institution, Anonymous City, Anonymous Country}
+  \icmlcorrespondingauthor{Anonymous Author}{anon.email@domain.com}
+
+  % 只用于 PDF 元数据
+  \icmlkeywords{Self-Play, Two-Player Zero-Sum Games, Nash Equilibrium, Last-Iterate Convergence, Reinforcement Learning}
+
+  \vskip 0.3in
+]
+
+% 即使没有特殊说明也必须调用：输出单位脚注与审稿声明
+\printAffiliationsAndNotice{}
 
 \begin{abstract}
 在双人零和博弈中，当策略之间像剪刀石头布那样互相克制时，自博弈可能陷入循环。正则化自博弈消除了循环并训练单个网络，但这个网络只和自己对局，无法向外部对手学习；对手池方法与一池对手对局，但只保证池上的混合收敛。本文提出 Coupled Dual-Adversarial Regularized self-play（CoDA-R），让单个网络同时与自己和开放对手池对局。每次正则化策略更新之前，一条闭式规则只把训练权重按领先幅度分给当前击败该网络的池内对手。对精确算法，我们证明：无论对手如何入池或退出，所训练的策略本身都收敛到纳什均衡；并且池中含有近似最佳响应时，每一步都保证向均衡取得与 exploitability 平方成正比的进展。我们在近端策略优化（PPO）上实现 CoDA-R，并在五个不完美信息博弈上以相同预算与按同一协议调参的基线对比。在单网络方法中，CoDA-R 在全部五个博弈上均优于优先虚拟自博弈（PFSP），在 Goofspiel 与 Leduc 扑克上将 exploitability 较正则化自博弈分别降低 73\% 与 36\%，并在四个博弈上取得或并列最低 exploitability，在 Liar's Dice 上排第二。受控实验表明，对手池能修补自博弈很少到达的漏洞，并防止接近均衡的网络漂离。
@@ -127,14 +153,14 @@
 
 自博弈有一个众所周知的失败模式。真实博弈中存在非传递循环\citep{czarnecki2020spinning}，只针对当前策略更新的朴素自博弈会追着这些循环打转，无法收敛\citep{balduzzi2018mechanics,balduzzi2019openended}。\emph{正则化自博弈}，如 Regularized Nash Dynamics（R-NaD）与 Magnetic Mirror Descent（MMD），惩罚策略与一个周期性移动的参考策略之间的距离，把循环转化为单个被训练网络的收敛\citep{perolat2021rnad,perolat2022stratego,sokota2023mmd}。但这个网络只和自己对局，用不上脚本对手、早先快照或 \emph{exploiter}（专门训练来击败当前策略的对手），自博弈轨迹之外的漏洞因此得不到修补\citep{openai2019dota,bansal2018emergent}。\emph{对手池方法}，如 Double Oracle、Policy-Space Response Oracles（PSRO）、prioritized fictitious self-play（PFSP）与联赛训练，让网络与一池这样的对手对局\citep{mcmahan2003doubleoracle,lanctot2017psro,vinyals2019alphastar}。它们若有保证，保证的也是池上的混合或单独训练的平均网络，而非正在训练的网络；PFSP 这类按胜率加权的规则没有收敛证明。
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
 \input{figures/overview}
 \end{center}
 \vspace{-4pt}
 \caption{\codar{} 的单步流程（左）与 $c=2$ 时的阈值权重投影（右）。}
 \label{fig:overview}
-\end{figure}
+\end{figure*}
 
 本文提出 Coupled Dual-Adversarial Regularized self-play（\codar{}），让单个网络（称为\emph{学习者}）与自己及开放冻结对手池对局，并自身收敛。每一步分两部分（图~\ref{fig:overview}）。第一部分用闭式权重规则只把正权重按领先幅度分给当前击败学习者的池内对手，剩余权重归自博弈；第二部分让学习者针对自己与加权对手池做一步正则化更新。由于权重最大化学习者的正则化损失，它充当对抗者的对偶变量。计算权重只需要从训练对局中估计的学习者对各成员的败率，因此任何能对局的智能体都可以入池，包括脚本对手、其他架构的智能体，以及由 \emph{oracle} 产生的 exploiter，而 PSRO 需要所有池成员两两之间的收益。
 
@@ -164,7 +190,10 @@
 \]
 换算为原生收益单位（即 $\mathrm{NashConv}/2$）则为 $R\,\Expl(\bx)\in[0,R/2]$。\emph{纳什策略} $\xs$ 是满足 $\Expl(\xs)=0$ 的策略；由 minimax 定理它存在\citep{vonneumann1928}，并且
 \begin{equation}
-\xs\ \text{是纳什策略}\iff {\xs}^\top S\by\le0\ \ \forall \by\in X\iff \by^\top S\xs\ge0\ \ \forall \by\in X .
+\begin{aligned}
+\xs\ \text{是纳什策略}&\iff {\xs}^\top S\by\le0\ \ \forall \by\in X\\
+&\iff \by^\top S\xs\ge0\ \ \forall \by\in X .
+\end{aligned}
 \label{eq:nash}
 \end{equation}
 
@@ -194,12 +223,12 @@
 \caption{精确 \codar{} 的一步。}
 \label{alg:codar}
 \begin{algorithmic}[1]
-\Require 学习者 $\bx_k$、对手池 $P=\{\by_1,\dots,\by_N\}$、对偶强度 $c>0$、近端强度 $\eta>0$
-\State $\aug(\bx)\leftarrow\big(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12\big)$ \Comment{学习者的败率；自博弈恒为打平}
-\State $\bw\leftarrow\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big)$ \Comment{权重规则（对偶侧）}
-\State 让学习者与自己（系数 1）、与各 $\by_i$（系数 $w_i$）对局训练，并带惩罚项 $\tfrac\eta2\|\bx-\bx_k\|^2$ \Comment{策略更新（原侧）}
-\State $\bx_k\leftarrow\bx_{k+1}$ \Comment{移动策略锚}
-\State 可选：对 $\bx_{k+1}$ 调用 oracle，把返回的对手加入 $P$
+\REQUIRE 学习者 $\bx_k$、对手池 $P=\{\by_1,\dots,\by_N\}$、对偶强度 $c>0$、近端强度 $\eta>0$
+\STATE $\aug(\bx)\leftarrow\big(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12\big)$ \COMMENT{学习者的败率；自博弈恒为打平}
+\STATE $\bw\leftarrow\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big)$ \COMMENT{权重规则（对偶侧）}
+\STATE 让学习者与自己（系数 1）、与各 $\by_i$（系数 $w_i$）对局训练，并带惩罚项 $\tfrac\eta2\|\bx-\bx_k\|^2$ \COMMENT{策略更新（原侧）}
+\STATE $\bx_k\leftarrow\bx_{k+1}$ \COMMENT{移动策略锚}
+\STATE 可选：对 $\bx_{k+1}$ 调用 oracle，把返回的对手加入 $P$
 \end{algorithmic}
 \end{algorithm}
 
@@ -210,7 +239,10 @@
 
 自博弈被当作又一个对手，称为\emph{自博弈臂}。任何策略与自己打平，所以这个臂的败率恒为 $\tfrac12$，增广败率向量为 $\aug(\bx):=(\ell_1(\bx),\dots,\ell_N(\bx),\tfrac12)\in\mathbb R^{N+1}$。记 $\esp:=(0,\dots,0,1)\in\simplex_{N+1}$ 为纯自博弈对应的权重向量，$c>0$ 为\emph{对偶强度}，它在训练中保持不变。给定策略 $\bx$，权重为
 \begin{equation}
-\bw(\bx):=\operatorname*{arg\,max}_{\bw\in\simplex_{N+1}}\Big[\bw^\top\aug(\bx)-\frac1{2c}\|\bw-\esp\|^2\Big]=\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big),
+\begin{aligned}
+\bw(\bx)&:=\operatorname*{arg\,max}_{\bw\in\simplex_{N+1}}\Big[\bw^\top\aug(\bx)-\frac1{2c}\|\bw-\esp\|^2\Big]\\
+&=\Proj_{\simplex_{N+1}}\big(\esp+c\,\aug(\bx)\big),
+\end{aligned}
 \label{eq:dual}
 \end{equation}
 第二个等号由配方法得到。方括号中的第一项把权重移向学习者输得最多的对手，第二项把权重拉回纯自博弈，$c$ 越大拉得越弱。我们称 $\esp$ 为\emph{对偶锚}，记 $\bw_P$ 为 $\bw$ 的池坐标（前 $N$ 个分量），$\wsp$ 为自博弈权重。
@@ -222,7 +254,7 @@
 (a) $\bw(\bx)=\esp$ 当且仅当 $\max_{1\le i\le N}\ell_i(\bx)\le\tfrac12$。\\
 (b) 持有权重的成员必定正在击败学习者：
 \[
-w_i(\bx)>0\ \Longrightarrow\ \ell_i(\bx)-\tfrac12\ \ge\ \frac{1-\wsp(\bx)+w_i(\bx)}{c}\ >\ 0 .
+w_i(\bx)>0\ \Longrightarrow\ \ell_i(\bx)-\tfrac12\ \ge\ \frac{1-\wsp(\bx)+w_i(\bx)}{c}>0 .
 \]
 (c) 若池中只有一个成员且 $\ell_1(\bx)=\tfrac12+\mu$，则 $w_1(\bx)=\operatorname{clip}(\tfrac{c\mu}{2},0,1)$。
 \end{lemma}
@@ -236,7 +268,7 @@ w_i(\bx)>0\ \Longrightarrow\ \ell_i(\bx)-\tfrac12\ \ge\ \frac{1-\wsp(\bx)+w_i(\b
 
 固定上一个策略 $\bx_k$，它充当\emph{策略锚}，并固定\emph{近端强度} $\eta>0$。先假设对手固定为系数 1 的自博弈对手 $\bar{\by}$ 与权重为 $\bw$ 的池成员。策略更新最小化加权败率与近端惩罚之和，
 \begin{equation}
-f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k\|^2,\qquad \bx\in X .
+f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k\|^2,\quad \bx\in X .
 \label{eq:primal-obj}
 \end{equation}
 记 $A:=[S\by_1\cdots S\by_N]\in\mathbb R^{M\times N}$，前两项的梯度是常向量 $S\bar{\by}+A\bw_P$。由配方法，最小点是 $\Proj_X\big(\bx_k-\tfrac1\eta[S\bar{\by}+A\bw_P]\big)$，即从 $\bx_k$ 出发、步长为 $1/\eta$、使加权败率下降的一步投影更新。精确算法让对手在解本身处取值，$\bar{\by}=\bx_{k+1}$、$\bw=\bw(\bx_{k+1})$，于是更新为
@@ -245,14 +277,16 @@ f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k
 \label{eq:primal}
 \end{equation}
 由于 $\bx_{k+1}$ 出现在等式两边，更新是隐式的。由投影不等式，\eqref{eq:primal} 等价于变分不等式
-\begin{equation}
-\big\langle S\bx_{k+1}+A\,\bw(\bx_{k+1})_P+\eta(\bx_{k+1}-\bx_k),\ \bx'-\bx_{k+1}\big\rangle\ \ge\ 0\qquad\forall \bx'\in X ,
+\begin{multline}
+\big\langle S\bx_{k+1}+A\,\bw(\bx_{k+1})_P+\eta(\bx_{k+1}-\bx_k),\ \bx'-\bx_{k+1}\big\rangle\\
+\ge\ 0\qquad\forall \bx'\in X ,
 \label{eq:P}
-\end{equation}
+\end{multline}
 它的三项分别是 \eqref{eq:primal-obj} 中自博弈、对手池与近端惩罚在 $\bx_{k+1}$ 处的梯度。这里 $A\,\bw(\bx)_P$ 是光滑凸池惩罚 $\Psi_P(\bx):=\max_{\bw\in\simplex_{N+1}}[\sum_{i=1}^Nw_i(\ell_i(\bx)-\tfrac12)-\tfrac1{2c}\|\bw-\esp\|^2]$ 的梯度，$\Psi_P$ 在所有纳什策略处为零，因此 \eqref{eq:P} 是单调算子 $S\bx+\nabla\Psi_P(\bx)$ 的隐式近端点步，且有唯一解（命题~\ref{prop:unique}，附录~\ref{app:unique}）。记
-\[
-\bv_{k+1}:=\bx_{k+1}+\sum_{i=1}^Nw_i(\bx_{k+1})\,\by_i,\qquad t_k:=2-\wsp(\bx_{k+1})\ \ge\ 1
-\]
+\begin{gather*}
+\bv_{k+1}:=\bx_{k+1}+\sum_{i=1}^Nw_i(\bx_{k+1})\,\by_i,\\
+t_k:=2-\wsp(\bx_{k+1})\ \ge\ 1
+\end{gather*}
 为合成对手及其质量，则 $S\bv_{k+1}$ 是 \eqref{eq:P} 前两项之和，即 \eqref{eq:P} 对 $\bv_{k+1}$ 做一步近端最佳响应。让自博弈对手与权重都在 $\bx_{k+1}$ 处取值，使两者在引理~\ref{lem:B} 中对齐（\S\ref{sec:exp-theory}）。
 
 \subsection{自博弈系数与对手采样}
@@ -274,13 +308,15 @@ f_k(\bx):=\ell(\bx;\bar{\by})+\sum_{i=1}^Nw_i\,\ell_i(\bx)+\frac\eta2\|\bx-\bx_k
 
 固定一步 $k$，简记 $\bx:=\bx_{k+1}$、$\bw:=\bw(\bx)$、$\bv:=\bv_{k+1}$；$\dx_k=\bx_{k+1}-\bx_k$ 是这一步的移动。用两个标量概括池在 $\bx$ 处的状态，即\emph{池权重} $a$ 与\emph{池压力} $b$：
 \[
-a(\bx):=1-\wsp=\sum_{i=1}^Nw_i,\qquad
+a(\bx):=1-\wsp=\sum_{i=1}^Nw_i,\quad
 b(\bx):=\sum_{i=1}^Nw_i\big(\ell_i(\bx)-\tfrac12\big).
 \]
 池压力是各成员的领先幅度按权重加权的和。由引理~\ref{lem:dual}(b)，持有权重的成员都有 $\ell_i>\tfrac12$，故 $b\ge0$。直接展开得到两个恒等式：
 \begin{equation}
-\bx^\top S\bv=\underbrace{\bx^\top S\bx}_{=0}+\textstyle\sum_iw_i\,\bx^\top S\by_i=b(\bx),\qquad
-\bw^\top\aug(\bx)=\textstyle\sum_iw_i\ell_i(\bx)+\tfrac12\wsp=b(\bx)+\tfrac12 .
+\begin{aligned}
+\bx^\top S\bv&=\underbrace{\bx^\top S\bx}_{=0}+\textstyle\sum_iw_i\,\bx^\top S\by_i=b(\bx),\\
+\bw^\top\aug(\bx)&=\textstyle\sum_iw_i\ell_i(\bx)+\tfrac12\wsp=b(\bx)+\tfrac12 .
+\end{aligned}
 \label{eq:identities}
 \end{equation}
 
@@ -298,20 +334,21 @@ $b(\bx)\ge\tfrac1c\|\bw(\bx)-\esp\|^2$。
 \begin{theorem}[能量不等式]
 \label{thm:energy}
 对任意一步 $k$、任意池 $P_k$ 与任一纳什策略 $\xs$，
-\begin{equation}
-\|\bx_{k+1}-\xs\|^2+\|\bx_{k+1}-\bx_k\|^2+\frac{2}{c\eta}\|\bw(\bx_{k+1})-\esp\|^2\ \le\ \|\bx_k-\xs\|^2 .
+\begin{multline}
+\|\bx_{k+1}-\xs\|^2+\|\bx_{k+1}-\bx_k\|^2\\
++\frac{2}{c\eta}\|\bw(\bx_{k+1})-\esp\|^2\ \le\ \|\bx_k-\xs\|^2 .
 \label{eq:energy}
-\end{equation}
+\end{multline}
 \end{theorem}
 引理~\ref{lem:A}、\ref{lem:B} 与定理~\ref{thm:energy} 的证明见附录~\ref{app:energy}。到纳什策略的距离平方相当于一笔不超过 $D^2=2$ 的预算，每一步的策略移动与池持有的权重都从中支付。
 
 \begin{corollary}[移动量与池权重可和]
 \label{cor:sum}
 对 \eqref{eq:energy} 在 $k<K$ 上求和，
-\[
-\textstyle\sum_{k<K}\|\dx_k\|^2\le\|\bx_0-\xs\|^2\le2,\qquad
-\sum_{k<K}\|\bw(\bx_{k+1})-\esp\|^2\le\tfrac{c\eta}2\|\bx_0-\xs\|^2\le c\eta ,
-\]
+\begin{gather*}
+\textstyle\sum_{k<K}\|\dx_k\|^2\le\|\bx_0-\xs\|^2\le2,\\
+\textstyle\sum_{k<K}\|\bw(\bx_{k+1})-\esp\|^2\le\tfrac{c\eta}2\|\bx_0-\xs\|^2\le c\eta ,
+\end{gather*}
 从而 $\dx_k\to0$，$\bw(\bx_{k+1})\to \esp$，$a(\bx_{k+1})\le\|\bw(\bx_{k+1})-\esp\|\to0$。由于 \eqref{eq:energy} 只涉及 $\bx_k$、$\bx_{k+1}$、$\bw(\bx_{k+1})$ 与 $\xs$，各步之间的池变化（包括 oracle 入池）不影响它。
 \end{corollary}
 
@@ -324,11 +361,17 @@ $b(\bx)\ge\tfrac1c\|\bw(\bx)-\esp\|^2$。
 \label{thm:cert}
 记 $D=\sqrt2$。(i) 学习者的全博弈证书：
 \[
-\Expl(\bx_{k+1})\ \le\ \tfrac12a(\bx_{k+1})-b(\bx_{k+1})+\eta D\|\dx_k\|\ \le\ \tfrac12a(\bx_{k+1})+\eta D\|\dx_k\| .
+\begin{aligned}
+\Expl(\bx_{k+1})\ &\le\ \tfrac12a(\bx_{k+1})-b(\bx_{k+1})+\eta D\|\dx_k\|\\
+&\le\ \tfrac12a(\bx_{k+1})+\eta D\|\dx_k\| .
+\end{aligned}
 \]
 (ii) 池内证书：
 \[
-\Big[\max_{1\le i\le N}\ell_i(\bx_{k+1})-\tfrac12\Big]^+\ \le\ \frac{\sqrt2}{c}\,\|\bw(\bx_{k+1})-\esp\|+\eta D\|\dx_k\| .
+\begin{aligned}
+\Big[\max_{1\le i\le N}\ell_i(\bx_{k+1})-\tfrac12\Big]^+\ &\le\ \frac{\sqrt2}{c}\,\|\bw(\bx_{k+1})-\esp\|\\
+&\quad+\eta D\|\dx_k\| .
+\end{aligned}
 \]
 \end{theorem}
 证明（附录~\ref{app:cert}）在 \eqref{eq:P} 中以 $\bx_{k+1}$ 的最佳响应为测试点；池项与近端项必须补上自博弈项，而两者都被可观测的 $a$、$\|\bw-\esp\|$ 与 $\|\dx_k\|$ 控制。
@@ -341,10 +384,10 @@ $b(\bx)\ge\tfrac1c\|\bw(\bx)-\esp\|^2$。
 
 \begin{theorem}[学习者的 best-iterate 与 last-iterate 速率]
 \label{thm:rate}
-\[
-\text{(i)}\ \ \min_{k<K}\Expl(\bx_{k+1})\le\frac{\sqrt{c\eta}/2+2\eta}{\sqrt K},\qquad
-\text{(ii)}\ \ \Expl(\bx_K)\le\sqrt{c\eta/2}\;n^{-1/4}+2\eta\,n^{-1/2},
-\]
+\begin{align*}
+&\text{(i)}\ \ \min_{k<K}\Expl(\bx_{k+1})\le\frac{\sqrt{c\eta}/2+2\eta}{\sqrt K},\\
+&\text{(ii)}\ \ \Expl(\bx_K)\le\sqrt{c\eta/2}\;n^{-1/4}+2\eta\,n^{-1/2},
+\end{align*}
 其中 (i) 对任意的池序列成立，(ii) 在池于第 $K$ 步之前的 $n$ 步内不变时成立。
 \end{theorem}
 证明见附录~\ref{app:rate}。池固定时，移动量以 $n^{-1/2}$ 衰减，池权重以 $n^{-1/4}$ 衰减，后者决定了 last-iterate 速率。
@@ -396,14 +439,14 @@ $b(\bx)\ge\tfrac1c\|\bw(\bx)-\esp\|^2$。
 
 \textbf{设计要素。}从命题~\ref{prop:rps} 的反例出发，固定锚收敛到 $10^{-11}$，移动锚停在非纳什点上；从随机起点出发，移动锚在 13.8\% 的运行中卡住（循环博弈上为 32\%），固定锚一次也没有。以上一个策略作为自博弈对手时停在 $\Expl=0.1$ 附近，自博弈系数取 0 时每次运行都卡住。面对由过期最佳响应、随机策略、永远打平的支撑策略，或学习者关于纳什点的反射组成的对抗性池，\codar{} 仍到达 $10^{-11}$，而 PFSP、均匀与 Hedge 权重把 23--50\% 的权重留给不能击败学习者的成员，停在 $10^{-2}$ 到 $0.12$ 之间。
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
-\includegraphics[width=0.92\linewidth]{figures/theory_oracle_rate.pdf}
+\includegraphics[width=0.75\textwidth]{figures/theory_oracle_rate.pdf}
 \end{center}
 \vspace{-6pt}
 \caption{矩阵博弈上带与不带最佳响应 oracle 时精确 \codar{} 的收敛情况。}
 \label{fig:oracle-rate}
-\end{figure}
+\end{figure*}
 
 \textbf{oracle 的加速。}每一步把策略锚的最佳响应加入池时（图~\ref{fig:oracle-rate}），定理~\ref{thm:oracle} 的界在每次运行的每一步都成立；对每个 $\eta\ge4$ 与全部三个博弈族，\codar{} 最终都显著低于空池近端自博弈（例如 $\eta=16$ 时在随机博弈上为 $4\times10^{-6}$ 对 $10^{-3}$）。同一个池上的 PFSP 与均匀加权因给打平的 exploiter 保留固定份额而停在 $10^{-2}$ 附近，近似 oracle（$\varepsilon=0.01$）则加速至其误差量级。
 
@@ -416,16 +459,16 @@ $b(\bx)\ge\tfrac1c\|\bw(\bx)-\esp\|^2$。
 
 我们在 OpenSpiel\citep{lanctot2019openspiel} 的 Leduc 扑克\citep{southey2005bayesbluff}、Goofspiel(4)\citep{ross1971goofspiel} 与 Liar's Dice\citep{lisy2015oos} 上将 \codar{} 与七个基线比较。单网络基线包括 PPO 自博弈、\rnad{}、MMD-PPO、均匀虚拟自博弈（FSP）\citep{heinrich2015fsp} 与 PFSP，其中 FSP 与 PFSP 与 \codar{} 共用池、oracle、估计器与策略更新；混合基线包括使用 PPO 最佳响应的 PSRO 与 Neural Fictitious Self-Play（NFSP）\citep{heinrich2016nfsp}。为检验 oracle 质量，我们还评估了无 oracle 的 \codar{}，并用精确最佳响应（BR）oracle 运行了 \codar{}、PFSP 与 PSRO。所有方法均在留出 seed 上按同一两阶段协议调参，总预算统一为 $B=4\times10^6$ 局，计入学习者、exploiter 与评估的全部对局（附录~\ref{app:impl}）。遵循 OpenSpiel 惯例，序贯博弈评估报告原生收益单位下的精确可利用度 $R\,\Expl(\bx)$（$\pm1$ 博弈上 $R=2$；Leduc 上 $R=26$ 筹码），汇总为 $[0.8B,B]$ 上的均值即\emph{末段 exploitability}，给出 10 个 seed 上的四分位均值（IQM）与 bootstrap 95\% 置信区间（CI）\citep{agarwal2021precipice}。
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \begin{center}
-\includegraphics[width=0.9\linewidth]{figures/main_curves.pdf}
+\includegraphics[width=0.73\textwidth]{figures/main_curves.pdf}
 \end{center}
 \vspace{-6pt}
 \caption{三个主实验博弈在训练过程中的精确 exploitability（10 个 seed）。}
 \label{fig:main}
-\end{figure}
+\end{figure*}
 
-\begin{table}[t]
+\begin{table*}[t]
 \caption{预算 $B=4\times10^6$ 下原生收益单位的末段 exploitability $R\,\Expl(\bx)$（Goofspiel 与 Liar's Dice 上 $R=2$，Leduc 上 $R=26$ 筹码；IQM [95\% CI]，10 个 seed；粗体为最佳单网络）。}
 \label{tab:main}
 \begin{center}
@@ -453,7 +496,7 @@ PSRO，精确 BR & 混合 & $<10^{-15}$ & 0.108 [0.106, 0.115] & 0.172 [0.168, 0
 \bottomrule
 \end{tabular}
 \end{center}
-\end{table}
+\end{table*}
 
 
 在单网络中，\codar{} 在 Goofspiel(4) 与 Leduc 扑克上取得最低的末段 exploitability（表~\ref{tab:main}；配对差见附录表~\ref{tab:paired}）。在这两个博弈上，它在全部 10 个 seed 上都优于 \rnad{}、MMD-PPO 与无 oracle 的 \codar{}，比 \rnad{} 分别低 73\% 与 36\%。与只在权重规则上不同的 PFSP 相比，它在三个博弈上分别赢下 10、7、10 个 seed，配对 CI 都在零以下。在 Liar's Dice 上它优于 \rnad{}、MMD-PPO 与 PFSP，排在 Uniform FSP 之后，配对 CI 包含零。
@@ -502,17 +545,24 @@ PSRO，精确 BR & 混合 & $<10^{-15}$ & 0.108 [0.106, 0.115] & 0.172 [0.168, 0
 
 \label{main-end}
 
-\subsubsection*{可复现性声明}
+\section*{可复现性声明}
 \S\ref{sec:prelim}--\ref{sec:alg} 给出算法的全部定义，\S\ref{sec:theory} 与附录~\ref{app:proofs} 给出全部证明。\S\ref{sec:impl} 与附录~\ref{app:impl} 给出实现、评估协议、调参网格与每个选定的配置。匿名化的源代码作为补充材料提交，包括有限维求解器与检查、PPO 实现、全部基线、带有全部配置与 seed 的实验入口，以及从原始输出生成每一张图与表的脚本。
 
-\subsubsection*{AI 使用声明}
+% Impact Statement 与 AI Disclosure Statement 为必需的无编号章节，放在参考文献之前，不计入 8 页正文
+\section*{影响声明}
+本文旨在推动机器学习领域的发展。我们的工作可能带来许多社会影响，但我们认为其中没有任何一项需要在此特别强调。
+
+\section*{AI 披露声明}
 在本工作中，我们使用生成式 AI 工具协助起草与润色论文文字、编写与重构实验代码、整理参考文献格式，以及汇总实验日志以生成图表。在研究内容方面，AI 工具被用于打磨研究假设的表述、协助推导与检查证明步骤，以及协助解读实验结果。核心算法、定理陈述与研究设计由作者提出。我们没有使用生成式 AI 生成合成数据或伪造实验结果。所有 AI 协助的代码都经过作者的测试与类型检查，所有 AI 协助的证明、解读与文字都经过作者逐项人工审阅。作者对本文的全部内容负责。
 
 \bibliography{references}
-\bibliographystyle{iclr2027_conference}
+\bibliographystyle{icml2027}
 
 % ----------------------------------------------------------------------
+% 官方模板允许附录改为单栏；字号、行距与页边距保持与正文一致
+\newpage
 \appendix
+\onecolumn
 \section{证明}
 \label{app:proofs}
 % ----------------------------------------------------------------------
@@ -888,6 +938,7 @@ v^*-\varphi(\brho_{k+1})\ \le\ \tfrac1{2c}\big(\|\brho^*-\brho_k\|^2-\|\brho^*-\
 \]
 在 $k=0,\dots,K-1$ 上求和得 $\sum_{k=1}^K[v^*-\varphi(\brho_k)]\le\|\brho^*-\brho_0\|^2/(2c)\le1/c$。由单调上升，$v^*-\varphi(\brho_k)$ 不增，最小的一项不超过平均值，故 $v^*-\varphi(\brho_K)\le1/(cK)$。这个界与 $N$ 无关，而 Hedge 相应的界含有 $\log N$ 因子。\hfill$\blacksquare$
 
+\FloatBarrier
 % ----------------------------------------------------------------------
 \section{与主流方法的对照}
 \label{app:related}
@@ -917,6 +968,7 @@ R-NaD / MMD & 单网络 & 移动锚 & 是 & 否 & 否 & 移动量 \\
 \end{center}
 \end{table}
 
+\FloatBarrier
 % ----------------------------------------------------------------------
 \section{实现与协议}
 \label{app:impl}

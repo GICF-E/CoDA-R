@@ -40,6 +40,7 @@ class TorchActor:
         self.net = net
         self.device = device
         self.net.eval()
+        self.cdf_cache: dict[Any, np.ndarray] = {}
 
     def _logits(self, state: Any, player: int, n_actions: int) -> torch.Tensor:
         obs = torch.tensor(information_tensor(state, player), dtype = torch.float32, device = self.device)

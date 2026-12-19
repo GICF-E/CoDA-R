@@ -38,7 +38,7 @@ Groups = dict[tuple[str, str], list[CellResult]]
 DERIVED_SERIES = {"coda_r_q": ("coda_r", "mix_average_expl")}
 # 前者 - 后者；与 experiment/experiments/main.py 的预先确定的配对一致，另加 Q 对 NFSP
 MAIN_PAIRS = (
-    ("coda_r", "pfsp"), ("coda_r", "ufsp"), ("coda_r", "rnad"), ("coda_r", "mmd"), ("coda_r", "coda_r_no_oracle"),
+    ("coda_r", "pfsp"), ("coda_r", "ufsp"), ("coda_r", "rnad"), ("coda_r", "mmd"), ("coda_r", "emag"), ("coda_r", "coda_r_no_oracle"),
     ("coda_r_exact_br", "pfsp_exact_br"), ("coda_r_q", "psro"), ("coda_r_q", "nfsp"),
 )
 DEGRADATION_METHODS = (*SINGLE_METHODS, "coda_r_exact_br", "pfsp_exact_br")

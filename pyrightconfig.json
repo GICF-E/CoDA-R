@@ -1,6 +1,6 @@
 {
   "include": ["experiment", "analysis"],
-  "exclude": ["**/__pycache__", "experiment/outputs", ".tmp"],
+  "exclude": ["**/__pycache__", "experiment/outputs", "experiment/outputs-v2", "analysis/outputs-v2", ".tmp"],
   "pythonVersion": "3.11",
   "typeCheckingMode": "standard"
 }

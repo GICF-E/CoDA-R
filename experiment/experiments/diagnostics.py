@@ -2,7 +2,7 @@
 
 R-NaD-PPO（无池）与 CoDA-R 沿用 tune-a / tune-b 的选择，每行只改熵日程或学习率日程；预算与 seed 同消融。
 熵变体用恒定熵（ent_start = ent_final），取值覆盖文献中 PG 方法的较优区间 0.05-0.2。
-CoDA-R 的 exploiter 熵终值固定为调参选出的值，oracle 强度因此不随 learner 的熵变化。
+CoDA-R 的 exploiter 熵终值固定为 0.01，oracle 强度因此不随 learner 的熵变化。
 """
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ VARIANTS: dict[str, dict[str, Any]] = {
     BASE_VARIANT: {},
     "ent 0.05": dict(ent_start = 0.05, ent_final = 0.05),
     "ent 0.1": dict(ent_start = 0.1, ent_final = 0.1),
-    "lr anneal": dict(lr_final_frac = 0.0),
+    "constant lr": dict(lr_final_frac = 1.0),
     "ent 0.05 + lr anneal": dict(ent_start = 0.05, ent_final = 0.05, lr_final_frac = 0.0),
     "ent 0.1 + lr anneal": dict(ent_start = 0.1, ent_final = 0.1, lr_final_frac = 0.0),
 }
 NOTES = [
     f"预算 {ABLATION_BUDGET}，seed {list(SMALL_SEEDS)}；配置沿用调参选择，每行只改熵日程或学习率日程。",
-    "ent x：熵系数全程恒定为 x；lr anneal：学习率在整个预算上线性降到 0。",
-    "CoDA-R 的 exploiter 熵终值固定为调参选出的值。退化表中的最低点取自全部评估点，偏乐观。",
+    "ent x：熵系数全程恒定为 x；constant lr 保持初始值，lr anneal 学习率在整个预算上线性降到 0。",
+    "CoDA-R 的 exploiter 熵终值固定为 0.01。退化表中的最低点取自全部评估点，偏乐观。",
 ]
 
 
@@ -47,7 +47,7 @@ def specs(out_root: Path, smoke: bool) -> list[CellSpec]:
     for env in ABLATION_GAMES:
         for method in DIAG_METHODS:
             params = selected[env][method]
-            fixed = dict(oracle_ent_final = params["ent_final"]) if method == "coda_r" else {}
+            fixed = dict(evaluate_mixtures = False)
             for variant, overrides in VARIANTS.items():
                 for seed in seeds:
                     cfg = build_config(method, env, seed, ABLATION_BUDGET, params, label = variant_label(method, variant),

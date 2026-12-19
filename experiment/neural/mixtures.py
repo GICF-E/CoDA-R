@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from experiment.neural.evals import TableCache, aggregate, exploitability_of_table
+from experiment.neural.evals import TableCache, fast_aggregate, fast_exploitability
 
 
 class OuterMixtures:
@@ -25,16 +25,16 @@ class OuterMixtures:
                 tables.append(self.cache.get(member_id, actor))
                 weights.append(float(w))
         mass = float(sum(weights))
-        self.current = aggregate(self.game, tables, np.asarray(weights))
+        self.current = fast_aggregate(self.game, tables, np.asarray(weights))
         if self.average is None:
             self.average = self.current
         else:
             # 旧的时间平均与新的当前混合在 realization 上等价，可以递归聚合而不保留全部网络
-            self.average = aggregate(self.game, [self.average, self.current], np.array([self.total_mass, mass]))
+            self.average = fast_aggregate(self.game, [self.average, self.current], np.array([self.total_mass, mass]))
         self.total_mass += mass
 
     def evaluate(self) -> dict[str, float]:
         if self.current is None:
             return {}
-        return dict(mix_current_expl = exploitability_of_table(self.game, self.current),
-                    mix_average_expl = exploitability_of_table(self.game, self.average))
+        return dict(mix_current_expl = fast_exploitability(self.game, self.current),
+                    mix_average_expl = fast_exploitability(self.game, self.average))

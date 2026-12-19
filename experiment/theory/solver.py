@@ -26,9 +26,10 @@ class Solution:
 
 
 def dual_weights(s: np.ndarray, pool: np.ndarray, x: np.ndarray, c: float, anchor: np.ndarray,
-                 noise: np.ndarray | None = None) -> tuple[np.ndarray, float]:
+                 noise: np.ndarray | None = None, *, products: np.ndarray | None = None) -> tuple[np.ndarray, float]:
     """w = Pi(anchor + c * l~)；误差只注入池成员，镜像坐标恒为 1/2。返回 (w, 实际误差的无穷范数)。"""
-    losses = np.append(0.5 + (s @ pool).T @ x, 0.5)
+    a = s @ pool if products is None else products
+    losses = np.append(0.5 + a.T @ x, 0.5)
     perturbation = np.zeros_like(losses) if noise is None else np.array(noise, dtype = np.float64)
     perturbation[-1] = 0.0
     estimate = np.clip(losses + perturbation, 0.0, 1.0)
@@ -65,7 +66,7 @@ def solve_step(
     center = fixed_anchor(n) if anchor is None else np.asarray(anchor, dtype = np.float64)
 
     def field(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
-        w, e = dual_weights(s, pool, x, c, center, noise)
+        w, e = dual_weights(s, pool, x, c, center, noise, products = a)
         used = w if frozen_weights is None else frozen_weights
         lam = float(w[-1]) if live_share else share
         g = lam * (s @ (x0 if explicit_mirror else x)) + a @ used[:n] + eta * (x - x0)

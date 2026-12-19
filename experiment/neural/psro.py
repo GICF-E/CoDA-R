@@ -16,7 +16,7 @@ from experiment.common.io_util import append_jsonl, log, write_json
 from experiment.neural.budget import current_ledger, game_kind, measured_run
 from experiment.neural.config import RunConfig
 from experiment.neural.envs import FULL_TREE_INTRACTABLE, load_game, make_scorer, obs_and_action_size, score_span
-from experiment.neural.evals import TableCache, aggregate, exact_br_from_table, exploitability_of_table, meta_nash_weights
+from experiment.neural.evals import TableCache, fast_aggregate, exact_br_from_table, fast_exploitability, meta_nash_weights
 from experiment.neural.mlp import SmallMLP
 from experiment.neural.oracle import train_ppo_br
 from experiment.neural.play import play_match
@@ -32,7 +32,8 @@ class _MetaMatrix:
         self.counts: dict[tuple[int, int], int] = {}
 
     def play(self, game: Any, members: list[Any], i: int, j: int, n: int, rng: np.random.Generator, scorer: Any) -> None:
-        score = play_match(game, members[i], members[j], rng, n, scorer)
+        score = play_match(game, members[i], members[j], rng, n, scorer,
+                           start_seat = self.counts.get((i, j), 0) % 2)
         self.sums[(i, j)] = self.sums.get((i, j), 0.0) + score * n
         self.counts[(i, j)] = self.counts.get((i, j), 0) + n
 
@@ -73,9 +74,9 @@ class PSRORun:
     def _new_best_response(self) -> Any:
         mixture = MixtureActor(self.members, self.weights)
         if self.cfg.oracle == "exact_br":
-            # 与 exact_br_actor(game, mixture) 逐位相同：冻结成员的表格取自缓存，只聚合一次
+            # 冻结成员的表格取自缓存，只聚合一次
             tables = [self.cache.get(str(i), m) for i, m in enumerate(self.members)]
-            return exact_br_from_table(self.game, aggregate(self.game, tables, mixture.weights))
+            return exact_br_from_table(self.game, fast_aggregate(self.game, tables, mixture.weights))
         # 与 OpenSpiel PSRO 一致：按元策略抽一个成员，抽到已训练的 BR 就继承它；第 0 个成员是随机网络，从零开始
         parent = int(self.rng.choice(len(self.members), p = self.weights))
         source = self.members[parent]
@@ -89,7 +90,7 @@ class PSRORun:
                                    evaluation = True)
         if self.exact_env:
             tables = [self.cache.get(str(i), m) for i, m in enumerate(self.members)]
-            expl = exploitability_of_table(self.game, aggregate(self.game, tables, self.weights))
+            expl = fast_exploitability(self.game, fast_aggregate(self.game, tables, self.weights))
             rec.update(exploitability = expl, norm_exploitability = expl / self.span)
         else:
             self._save_mixture()
@@ -106,14 +107,26 @@ class PSRORun:
     def _refine(self) -> None:
         """把剩余预算按轮转分给已有成员对，加密元矩阵估计。"""
         pairs = sorted(self.meta.counts)
-        k = 0
-        while pairs and self.ledger.algorithmic_total < self.cfg.budget:
-            left = self.cfg.budget - self.ledger.algorithmic_total
-            n = min(max(left // len(pairs), 1), left)
-            i, j = pairs[k % len(pairs)]
-            with game_kind("meta_matrix"):
-                self.meta.play(self.game, self.members, i, j, n, self.rng, self.scorer)
-            k += 1
+        if not pairs:
+            if self.ledger.algorithmic_total < self.cfg.budget:
+                raise ValueError("PSRO budget must cover one BR and its initial meta-matrix matches")
+            return
+        remaining = self.cfg.budget - self.ledger.algorithmic_total
+        rounds, extra = divmod(remaining // 2, len(pairs))
+        self.rng.shuffle(pairs)
+        with game_kind("meta_matrix"):
+            for index, (i, j) in enumerate(pairs):
+                n = 2 * (rounds + int(index < extra))
+                if n:
+                    self.meta.play(self.game, self.members, i, j, n, self.rng, self.scorer)
+            if remaining % 2:
+                i, j = pairs[0]
+                if self.rng.integers(2):
+                    i, j = j, i
+                score = play_match(self.game, self.members[i], self.members[j], self.rng, 1, self.scorer)
+                pair = pairs[0]
+                self.meta.sums[pair] += score if i < j else 1 - score
+                self.meta.counts[pair] += 1
 
     def run(self) -> dict[str, Any]:
         cfg = self.cfg
@@ -124,6 +137,8 @@ class PSRORun:
         while True:
             games_before = self.ledger.algorithmic_total
             next_cost = self._br_cost() + cfg.meta_games * len(self.members)
+            if self.schedule.checkpoint_due(games_before, min(cfg.budget, games_before + next_cost) - 1):
+                self._save_mixture()
             if games_before + next_cost > cfg.budget:
                 break
             self.members.append(self._new_best_response())
@@ -132,7 +147,8 @@ class PSRORun:
                     self.meta.play(self.game, self.members, i, len(self.members) - 1, cfg.meta_games, self.rng, self.scorer)
             self._resolve_meta()
             games_after = self.ledger.algorithmic_total
-            if self.schedule.crossed(games_before, games_after) or self.schedule.in_tail(games_after):
+            if (self.schedule.crossed(games_before, games_after) or self.schedule.in_tail(games_after)
+                    or self.schedule.checkpoint_due(games_before, games_after)):
                 self._evaluate(gen)
             gen += 1
         self._refine()

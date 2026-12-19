@@ -15,6 +15,7 @@ from experiment.common.io_util import load_jsonl, write_json, write_summary
 from experiment.common.plotting import save_figure, subplots
 from experiment.common.runner import done_records
 from experiment.common.stats import METRIC_KEYS, bootstrap_iqm, bootstrap_mean, paired, tail_metrics
+from experiment.core.pool_rules import CoDARRule
 from experiment.neural.config import RunConfig, config_from_dict
 
 HOLE_LOSS = 0.52
@@ -29,6 +30,7 @@ class CellResult:
     summary: dict[str, Any]
     history: list[dict[str, Any]]
     oracles: list[dict[str, Any]]
+    cached_diagnostics: dict[str, float] | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -49,8 +51,16 @@ def load_results(out: Path, records: dict[str, dict[str, Any]]) -> list[CellResu
         payload = r["payload"]
         meta = {k: v for k, v in payload.items() if k != "config"}
         cell = out / r["cell_id"]
-        results.append(CellResult(r["cell_id"], config_from_dict(payload["config"]), meta, r.get("summary") or {},
-                                  load_jsonl(cell / "rollouts.jsonl"), load_jsonl(cell / "oracles.jsonl")))
+        result = CellResult(r["cell_id"], config_from_dict(payload["config"]), meta, r.get("summary") or {},
+                            load_jsonl(cell / "rollouts.jsonl"), load_jsonl(cell / "oracles.jsonl"))
+        # Avoid retaining millions of large per-update dictionaries during tuning or plotting.
+        if "tune_stage" in meta:
+            result.history = [h for h in result.history if "exploitability" in h]
+        elif out.name in ("main", "ablations", "diag-tail", "open-pool", "forgetting"):
+            result.cached_diagnostics = diagnostics(result)
+            result.history = [h for h in result.history if h.get("evaluation") or "exploitability" in h
+                              or "mix_average_expl" in h or "probe_exploitability" in h or "pool_train_true" in h]
+        results.append(result)
     return results
 
 
@@ -68,27 +78,46 @@ def _mean_of(history: list[dict[str, Any]], key: str) -> float:
 
 
 def diagnostics(r: CellResult) -> dict[str, float]:
+    if r.cached_diagnostics is not None:
+        return r.cached_diagnostics
     breakdown = r.summary.get("breakdown", {})
     games = float(r.summary.get("games", 0) or 0)
     tail = [h for h in r.history if h.get("games", 0) >= r.cfg.ent_anneal_frac * r.cfg.budget and "entropy" in h]
-    holes = missed = 0
+    holes = missed = active = hits = available = 0
+    errors, distances = [], []
     for h in r.history:
-        truth, field = h.get("pool_losses_true"), h.get("pool_field")
+        truth = h.get("pool_train_true", h.get("pool_losses_true"))
+        field = h.get("pool_train_field", h.get("pool_field"))
         if truth and field and len(truth) == len(field):
+            available += len(truth)
             for loss, weight in zip(truth, field):
-                if loss > HOLE_LOSS:
-                    holes += 1
-                    missed += int(weight < HOLE_WEIGHT)
+                holes += int(loss > HOLE_LOSS)
+                active += int(weight >= HOLE_WEIGHT)
+                hits += int(loss > HOLE_LOSS and weight >= HOLE_WEIGHT)
+                missed += int(loss > HOLE_LOSS and weight < HOLE_WEIGHT)
+            if "pool_train_est" in h:
+                errors.extend(np.abs(np.asarray(truth) - h["pool_train_est"]))
+                if r.cfg.rule == "coda_r":
+                    ref = CoDARRule(r.cfg.coda_c).output(h["pool_train_ids"], np.asarray(truth)).field[:-1]
+                    distances.append(float(np.abs(ref - field).sum()))
+    batches = sum(h.get("batch_games", 0) for h in r.history)
+    idle = sum(h.get("batch_games", 0) * h.get("no_gradient_share", 0) for h in r.history)
+    nan = float("nan")
     oracle_games = float(breakdown.get("oracle_train", 0) + breakdown.get("oracle_match", 0))
     return dict(
         pool_mass = _mean_of(r.history, "pool_mass"),
         pool_sample_share = _mean_of(r.history, "pool_sample_share"),
-        no_gradient_share = _mean_of(r.history, "no_gradient_share"),
+        no_gradient_share = idle / batches if batches else _mean_of(r.history, "no_gradient_share"),
+        probe_share = breakdown.get("probe", 0) / games if games else nan,
+        loss_mae = float(np.mean(errors)) if errors else nan,
+        projection_l1 = float(np.mean(distances)) if distances else nan,
+        precision = hits / active if active else nan, recall = hits / holes if holes else nan,
+        update_kl = _mean_of(r.history, "update_kl"), clip_fraction = _mean_of(r.history, "clip_fraction"),
         ess_fraction = _mean_of(r.history, "ess_fraction"),
         tail_entropy = float(np.mean([h["entropy"] for h in tail])) if tail else float("nan"),
         oracle_share = oracle_games / games if games > 0 else float("nan"),
         learner_share = float(r.summary.get("learner_games", 0)) / games if games > 0 else float("nan"),
-        holes = float(holes), holes_missed = float(missed),
+        holes = float(holes) if available else nan, holes_missed = float(missed) if available else nan,
     )
 
 
@@ -105,20 +134,37 @@ def degradation(r: CellResult) -> dict[str, float]:
                 gap = tail - float(values[i]))
 
 
-def detection_latencies(r: CellResult) -> list[float]:
-    """成员真实败率越过 HOLE_LOSS 后，训练系数要过多少个记录点才到 HOLE_WEIGHT；中途漏洞自行消失的不计。"""
-    rows = [h for h in r.history if h.get("pool_losses_true") and h.get("pool_ids")]
+def detection_events(r: CellResult) -> tuple[list[float], int]:
+    """One onset per continuous hole. Count unresolved episodes, including evictions."""
     latencies: list[float] = []
-    open_since: dict[str, int] = {}
-    for h in rows:
-        for member, loss, weight in zip(h["pool_ids"], h["pool_losses_true"], h["pool_field"]):
-            if loss > HOLE_LOSS and member not in open_since:
-                open_since[member] = h["roll"]
-            if member in open_since and weight >= HOLE_WEIGHT:
-                latencies.append(float(h["roll"] - open_since.pop(member)))
-            elif member in open_since and loss <= 0.5:
-                open_since.pop(member)
-    return latencies
+    opened: dict[str, int] = {}
+    detected: set[str] = set()
+    censored = 0
+    for h in r.history:
+        ids = h.get("pool_train_ids", h.get("pool_ids"))
+        truth = h.get("pool_train_true", h.get("pool_losses_true"))
+        field = h.get("pool_train_field", h.get("pool_field"))
+        if ids is None or truth is None or field is None:
+            continue
+        for member in opened.keys() - set(ids):
+            censored += int(member not in detected)
+            del opened[member]
+            detected.discard(member)
+        for member, loss, weight in zip(ids, truth, field):
+            if loss <= 0.5 and member in opened:
+                censored += int(member not in detected)
+                del opened[member]
+                detected.discard(member)
+            if loss > HOLE_LOSS:
+                opened.setdefault(member, h["roll"])
+            if member in opened and member not in detected and weight >= HOLE_WEIGHT:
+                latencies.append(float(h["roll"] - opened[member]))
+                detected.add(member)
+    return latencies, censored + len(opened.keys() - detected)
+
+
+def detection_latencies(r: CellResult) -> list[float]:
+    return detection_events(r)[0]
 
 
 def oracle_bound_check(results: list[CellResult]) -> dict[str, Any]:
@@ -144,7 +190,7 @@ def metric_table(groups: dict[Any, list[CellResult]], key: str = "exploitability
             values = [per_seed[s][metric] for s in sorted(per_seed)]
             row[metric] = dict(values = values, ci = bootstrap_iqm(values))
         diag = [diagnostics(c) for c in cells]
-        row["diagnostics"] = {k: float(np.nanmean([d[k] for d in diag])) if diag else float("nan") for k in diag[0]}
+        row["diagnostics"] = {k: float(np.nanmean([d[k] for d in diag])) if any(np.isfinite(d[k]) for d in diag) else float("nan") for k in diag[0]}
         rows.append(row)
     return rows
 
@@ -193,6 +239,13 @@ def _table_lines(rows: list[dict[str, Any]], title: str) -> list[str]:
         lines.append(f"| {row['environment']} | {row['method']} | {d['pool_mass']:.3g} | {d['pool_sample_share']:.3g} | "
                      f"{d['no_gradient_share']:.3g} | {d['ess_fraction']:.3g} | {d['tail_entropy']:.3g} | {d['oracle_share']:.3g} | "
                      f"{d['learner_share']:.3g} | {d['holes']:.0f} ({d['holes_missed']:.0f}) |")
+    lines += ["", "训练前估计与同一策略的全树真值对照。无真值或分母为零时记为 nan。", "",
+              "| Environment | Method | probe share | MAE | field L1 | precision | recall | update KL | clip |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in rows:
+        keys = ("probe_share", "loss_mae", "projection_l1", "precision", "recall", "update_kl", "clip_fraction")
+        values = " | ".join(f"{row['diagnostics'][k]:.3g}" for k in keys)
+        lines.append(f"| {row['environment']} | {row['method']} | {values} |")
     return lines + [""]
 
 
@@ -215,13 +268,18 @@ def plot_curves(out: Path, groups: dict[Any, list[CellResult]], key: str, ylabel
             return
         budget = 0.0
         for (e, label), cells in sorted(groups.items()):
-            series = [c.series(key) for c in cells if c.series(key)]
-            if e != env or not series:
+            if e != env:
+                continue
+            series = [s for c in cells if (s := c.series(key))]
+            if not series:
                 continue
             budget = max(budget, float(cells[0].cfg.budget))
             hi = min(s[-1][0] for s in series)
             xs = np.geomspace(max(hi / 1000.0, 1.0), hi, 120)
-            ys = np.array([[next((v for g, v in reversed(s) if g <= x), np.nan) for x in xs] for s in series])
+            ys = np.empty((len(series), len(xs)))
+            for j, samples in enumerate(series):
+                x, y = np.asarray(samples).T
+                ys[j] = np.r_[np.nan, y][np.searchsorted(x, xs, side = "right")]
             stats = np.array([bootstrap_mean(ys[:, i], seed = i) for i in range(xs.size)])
             ax.step(xs, stats[:, 0], where = "post", label = label)
             ax.fill_between(xs, stats[:, 1], stats[:, 2], step = "post", alpha = 0.12)

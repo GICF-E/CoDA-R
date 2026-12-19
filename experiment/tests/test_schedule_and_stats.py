@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from experiment.common.stats import history_forgetting, iqm, paired, tail_metrics, wilson
-from experiment.neural.config import LATE_FIELDS, RunConfig, config_from_dict
+from experiment.neural.config import RunConfig, config_from_dict
 from experiment.neural.schedule import EvalSchedule, entropy_coef, learning_rate, oracle_cost, oracle_period
 
 
@@ -12,23 +12,23 @@ def _cfg(**kw):
 
 def test_entropy_anneals_until_tail_then_holds():
     cfg = _cfg(ent_final = 0.003)
-    assert entropy_coef(cfg, 0) == pytest.approx(0.03)
-    assert entropy_coef(cfg, 1_600_000) == pytest.approx(0.0165)
+    assert entropy_coef(cfg, 0) == pytest.approx(0.1)
+    assert entropy_coef(cfg, 1_600_000) == pytest.approx(0.0515)
     assert entropy_coef(cfg, 3_200_000) == pytest.approx(0.003)
     assert entropy_coef(cfg, 4_000_000) == pytest.approx(0.003)
 
 
-def test_learning_rate_is_constant_by_default_and_anneals_over_the_budget():
-    assert learning_rate(_cfg(), 3_000_000) == pytest.approx(3e-4)
+def test_learning_rate_anneals_over_the_budget():
+    assert learning_rate(_cfg(), 3_000_000) == pytest.approx(3.25e-5)
     cfg = _cfg(lr_final_frac = 0.0)
-    assert learning_rate(cfg, 0) == pytest.approx(3e-4)
-    assert learning_rate(cfg, 2_000_000) == pytest.approx(1.5e-4)
+    assert learning_rate(cfg, 0) == pytest.approx(1e-4)
+    assert learning_rate(cfg, 2_000_000) == pytest.approx(5e-5)
     assert learning_rate(cfg, 4_000_000) == pytest.approx(0.0)
 
 
-def test_late_fields_keep_existing_config_hashes():
+def test_all_protocol_settings_serialize():
     payload = _cfg().as_dict()
-    assert not set(LATE_FIELDS) & set(payload)
+    assert payload["kappa"] == 16 and payload["probe_games"] == 64
     assert config_from_dict(payload) == _cfg()
     changed = _cfg(lr_final_frac = 0.0, oracle_ent_final = 0.01).as_dict()
     assert changed["lr_final_frac"] == 0.0 and changed["oracle_ent_final"] == 0.01
@@ -36,10 +36,10 @@ def test_late_fields_keep_existing_config_hashes():
 
 def test_oracle_period_matches_target_share_and_is_shared_by_exact_br():
     cfg = _cfg(rule = "coda_r", oracle = "ppo")
-    # Leduc：20 x 3 个 rollout x 512 局 + 256 局入池评估
-    assert oracle_cost(cfg) == 20 * 3 * 512 + 256
+    # Leduc：10 x 3 个 rollout x 512 局 + 256 局入池评估
+    assert oracle_cost(cfg) == 10 * 3 * 512 + 256
     period = oracle_period(cfg)
-    share = oracle_cost(cfg) / (period * 32 * 512)
+    share = oracle_cost(cfg) / (period * 32 * 512 + oracle_cost(cfg))
     assert abs(share - 0.12) < 0.01
     assert oracle_period(_cfg(rule = "coda_r", oracle = "exact_br")) == period
     assert oracle_period(_cfg(rule = "coda_r", oracle = "none")) == 0
