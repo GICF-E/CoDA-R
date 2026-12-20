@@ -21,19 +21,21 @@ from experiment.neural.mlp import SmallMLP
 from experiment.neural.oracle import train_ppo_br
 from experiment.neural.play import play_match
 from experiment.neural.policies import MixtureActor, TorchActor, frozen_actor
+from experiment.neural.matches import MatrixMatches
 from experiment.neural.schedule import EvalSchedule, exploiter_rollouts
 
 
 class _MetaMatrix:
     """成员对成员的得分估计；冻结成员之间的结果不变，只补新对局。"""
 
-    def __init__(self) -> None:
+    def __init__(self, matches: MatrixMatches) -> None:
+        self.matches = matches
         self.sums: dict[tuple[int, int], float] = {}
         self.counts: dict[tuple[int, int], int] = {}
 
     def play(self, game: Any, members: list[Any], i: int, j: int, n: int, rng: np.random.Generator, scorer: Any) -> None:
-        score = play_match(game, members[i], members[j], rng, n, scorer,
-                           start_seat = self.counts.get((i, j), 0) % 2)
+        seat = self.counts.get((i, j), 0) % 2
+        score = self.matches.play(game, members, i, j, n, rng, scorer, seat)
         self.sums[(i, j)] = self.sums.get((i, j), 0.0) + score * n
         self.counts[(i, j)] = self.counts.get((i, j), 0) + n
 
@@ -60,7 +62,7 @@ class PSRORun:
         self.cache = TableCache(self.game)
         obs_dim, n_actions = obs_and_action_size(self.game)
         self.members: list[Any] = [frozen_actor(SmallMLP(obs_dim, n_actions, cfg.hidden), cfg.device)]
-        self.meta = _MetaMatrix()
+        self.meta = _MetaMatrix(MatrixMatches(self.cache, not self.exact_env))
         self.weights = np.ones(1, dtype = np.float64)
         self.log_path = out_dir / "rollouts.jsonl"
         self.log_path.unlink(missing_ok = True)

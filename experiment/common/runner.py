@@ -172,17 +172,37 @@ def _run_parallel(todo: list[CellSpec], fn: CellFn, options: RunOptions,
             r.process.join()
 
 
+def _parallel_order(specs: list[CellSpec]) -> list[CellSpec]:
+    """Start long baselines early and interleave games to spread memory use across workers."""
+    heavy: dict[str, deque[CellSpec]] = {}
+    rest = []
+    for spec in specs:
+        cfg = spec.payload.get("config", {})
+        if cfg.get("algorithm") == "nfsp" or (cfg.get("algorithm") == "psro" and cfg.get("oracle") == "exact_br"):
+            heavy.setdefault(cfg["env"], deque()).append(spec)
+        else:
+            rest.append(spec)
+    ordered = []
+    while any(heavy.values()):
+        for q in heavy.values():
+            if q:
+                ordered.append(q.popleft())
+    return ordered + rest
+
+
 def run_cells(specs: list[CellSpec], fn: CellFn, options: RunOptions) -> dict[str, dict[str, Any]]:
     """运行尚未完成的格子，返回这批格子的最新记录（含以前已完成的）。fn 必须是模块顶层函数。"""
     out = options.out
     records = latest_records(out)
+    # Only change launch order. Reporting and tuning tie breaks still use the declared order.
+    order = _parallel_order(specs) if options.workers > 1 and options.max_cells is None and not options.smoke else specs
     progress = options.progress
     if progress:
         progress.workers = options.workers
-        progress.plan(specs, records)
+        progress.plan(order, records)
         progress.draw()
     done = {cid for cid, r in records.items() if r.get("status") == "done"}
-    todo = [spec for spec in specs if spec.cell_id not in done]
+    todo = [spec for spec in order if spec.cell_id not in done]
     n_done = len(specs) - len(todo)
     if options.max_cells is not None:
         todo = todo[:options.max_cells]

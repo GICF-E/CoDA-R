@@ -20,6 +20,7 @@ from experiment.common.runner import CellSpec, RunOptions, done_records, prepare
 from experiment.experiments.cells import run_train_cell
 from experiment.experiments.methods import ENT_FINALS, build_config
 from experiment.experiments.protocol import MAIN_BUDGET, MAIN_GAMES, SCALE_GAMES
+from experiment.neural.boards import AbruptBatch
 from experiment.neural.envs import GAME_SPECS, information_tensor, load_game, obs_and_action_size
 from experiment.neural.evals import full_exploitability, policy_values
 from experiment.neural.mlp import SmallMLP
@@ -107,6 +108,33 @@ def _short_runs() -> dict[str, Any]:
     return dict(ok = ok, runs = detail)
 
 
+def _board_coherence() -> dict[str, Any]:
+    """Validate each private input and outcome against a separate OpenSpiel state."""
+    rng = np.random.default_rng(418)
+    games = 256
+    for env in SCALE_GAMES:
+        game = load_game(env)
+        states = [game.new_initial_state() for _ in range(games)]
+        batch = AbruptBatch.for_game(game, games)
+        if batch is None:
+            raise ValueError(f"batch missing for {env}")
+        while len(batch.live):
+            live = [i for i, s in enumerate(states) if not s.is_terminal()]
+            np.testing.assert_array_equal(batch.live, live)
+            obs, legal = batch.inputs(live)
+            np.testing.assert_array_equal([states[i].current_player() for i in live], batch.player)
+            np.testing.assert_array_equal(obs, [states[i].information_state_tensor() for i in live])
+            np.testing.assert_array_equal(legal, [states[i].legal_actions_mask() for i in live])
+            batch.moves[live] = np.where(legal, rng.random(legal.shape), -1.0).argmax(axis = 1)
+            for i in live:
+                states[i].apply_action(int(batch.moves[i]))
+            batch.advance()
+        if not all(s.is_terminal() for s in states):
+            raise ValueError(f"early terminal state in {env}")
+        np.testing.assert_array_equal(batch.payoffs, [s.returns() for s in states])
+    return dict(ok = True, games_per_env = games)
+
+
 def _eas_coherence() -> dict[str, Any]:
     """exp-a-spiel 与 OpenSpiel 在规模游戏上逐步一致（当前玩家、合法动作、信息状态张量、胜负），否则精确评估的不是同一个博弈。"""
     rng = np.random.default_rng(0)
@@ -127,7 +155,7 @@ def _check_log(options: RunOptions, mode: str) -> Iterator[None]:
 def run_preflight(options: RunOptions) -> Path:
     out = prepare_output(options)
     checks = dict(games = _games_ok, cfr_plus_kuhn = _cfr_kuhn, tabular_expander = _tabular_expander,
-                  short_runs = _short_runs, eas_coherence = _eas_coherence)
+                  short_runs = _short_runs, board_coherence = _board_coherence, eas_coherence = _eas_coherence)
     names = tuple(checks)
     with _check_log(options, "w"):
         results = {name: _check(name, checks[name])

@@ -10,6 +10,22 @@ def _pool(sampling: SamplingConfig | None = None, capacity: int = 8, freeze: boo
     return OpponentPool(CoDARRule(6.0), LossEstimator(), sampling or SamplingConfig(), capacity = capacity, freeze_field = freeze)
 
 
+@pytest.mark.parametrize("size", [1, 448, 512])
+def test_batch_preserves_opponents_importance_weights_and_rng(size: int):
+    pool = _pool()
+    for index, loss in enumerate((0.64, 0.53, 0.2, 0.71)):
+        pool.add(str(index), None, "snapshot", initial_loss = loss)
+    rng = np.random.default_rng(801)
+    pool.begin_rollout(size)
+    expected = [pool.sample(rng) for _ in range(size)]
+    metrics = pool.end_rollout()
+    batched = np.random.default_rng(801)
+    pool.begin_rollout(size)
+    assert pool.sample_batch(batched, size) == expected
+    assert pool.end_rollout() == metrics
+    assert batched.random() == rng.random()
+
+
 def test_importance_ratios_recover_the_training_field():
     pool = _pool()
     pool.add("a", None, "oracle", initial_loss = 0.6)

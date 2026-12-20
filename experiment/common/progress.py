@@ -55,6 +55,7 @@ class Job:
     elapsed: float = 0
     started: float = 0
     counter: Any = None
+    algorithm: str = ""
 
     @classmethod
     def from_spec(cls, spec: CellSpec) -> Job:
@@ -80,7 +81,7 @@ class Job:
         if "legacy" in p:
             return cls(stage, label, env, "games", sum(c["budget"] for c in p["legacy"]))
         if "budget" in cfg:
-            return cls(stage, label, env, "games", cfg["budget"])
+            return cls(stage, label, env, "games", cfg["budget"], algorithm = cfg.get("algorithm", ""))
         if "iterations" in p:
             fits = 1 + (len(p["bands"]) if "_hole-prep_" in spec.name else 0)
             return cls(stage, label, env, "steps", p["iterations"] + fits * p.get("steps", p.get("distill_steps", 0)))
@@ -100,6 +101,12 @@ class Job:
         return min(0.999, self.seen / max(self.budget, 1)) if self.state == "running" else 0.0
 
 
+def _rate_keys(j: Job) -> tuple[tuple[str, ...], ...]:
+    # PPO games and NFSP games can have very different wall-clock costs.
+    return ((j.unit, j.env, j.stage, j.algorithm), (j.unit, j.env, j.algorithm),
+            (j.unit, j.env, j.stage), (j.unit, j.env), (j.unit,))
+
+
 def forecast(jobs: list[Job], workers: int, now: float) -> dict[str, float | None]:
     """Simulate the shared FIFO queue, including the prep barrier and active workers."""
     samples: dict[tuple[str, ...], list[float]] = defaultdict(list)
@@ -110,7 +117,7 @@ def forecast(jobs: list[Job], workers: int, now: float) -> dict[str, float | Non
             rate = (now - j.started) / max(1, j.seen)
         else:
             continue
-        for key in ((j.unit, j.env, j.stage), (j.unit, j.env), (j.unit,)):
+        for key in _rate_keys(j):
             samples[key].append(rate)
     rates = {key: median(values) for key, values in samples.items()}
     ends: dict[str, float | None] = {j.stage: 0.0 for j in jobs}
@@ -119,7 +126,7 @@ def forecast(jobs: list[Job], workers: int, now: float) -> dict[str, float | Non
     for before_training in (True, False):
         queue = [j for j in jobs if (j.stage in ("Prep", "Tune 1")) == before_training and j.state != "done"]
         for j in sorted(queue, key = lambda j: j.state != "running"):
-            rate = rates.get((j.unit, j.env, j.stage), rates.get((j.unit, j.env), rates.get((j.unit,))))
+            rate = next((rates[key] for key in _rate_keys(j) if key in rates), None)
             if j.state in ("interrupted", "failed") or rate is None:
                 ends[j.stage] = None
                 continue

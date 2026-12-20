@@ -54,8 +54,9 @@ def collect_rollout(game: Any, learner: PPOLearner, pool: OpponentPool | None, m
         mass = plan.field_mass
     matches = []
     arms = []
-    for seat in rng.integers(2, size = games - probes):
-        member, arm, iw = pool.sample(rng) if pool else (None, MIRROR_ID, 1.0)
+    seats = rng.integers(2, size = games - probes)
+    opponents = pool.sample_batch(rng, len(seats)) if pool else [(None, MIRROR_ID, 1.0)] * len(seats)
+    for seat, (member, arm, iw) in zip(seats, opponents):
         arms.append(arm)
         matches.append(Match(member.policy if member else mirror_snapshot, int(seat),
                              iw / mass if normalize_field else iw, member is None))

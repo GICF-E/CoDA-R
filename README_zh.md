@@ -114,7 +114,9 @@ conda activate coda-r
 pip install -r requirements.txt
 ```
 
-`preflight` 检查游戏环境、训练入口和评估器的一致性，`feasibility` 估计各游戏的运行时间和内存需求。正式预检和规模实验的精确评估依赖 [exp-a-spiel](https://github.com/gabrfarina/exp-a-spiel)。`scale-eval` 单进程运行，峰值内存约 30 GB，冒烟测试也需要同等内存。
+`preflight` 检查游戏环境、训练入口和评估器的一致性，`feasibility` 估计各游戏的运行时间和内存需求。正式预检和规模实验的精确评估依赖 [exp-a-spiel](https://github.com/gabrfarina/exp-a-spiel)。
+
+训练使用 CPU。`scale-eval` 在 CUDA 可用时自动用 GPU 批量计算策略，显存不足时回退到 CPU。全树遍历在 CPU 上单进程运行，峰值内存约 30 GB，冒烟测试也需要同等内存。
 
 <details>
 <summary>Windows 下的 exp-a-spiel 安装</summary>

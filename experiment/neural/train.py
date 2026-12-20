@@ -43,7 +43,7 @@ from experiment.neural.evals import (
 from experiment.neural.mixtures import OuterMixtures
 from experiment.neural.mlp import SmallMLP
 from experiment.neural.oracle import hoeffding_lower, make_exploiter, ppo_hyper
-from experiment.neural.play import play_match
+from experiment.neural.matches import play_frozen
 from experiment.neural.policies import TorchActor, frozen_actor
 from experiment.neural.ppo import PPOLearner
 from experiment.neural.rollout import collect_rollout
@@ -217,7 +217,7 @@ class TrainingRun:
         latest = self._latest()
         n = self.cfg.oracle_match_games
         with game_kind("oracle_match"):
-            loss = 1.0 - play_match(self.game, latest, exploiter, self.rng, n, self.scorer)
+            loss = 1.0 - play_frozen(self.game, latest, exploiter, self.rng, n, self.scorer)
         # exploiter 的领先给出 latest 归一化 exploitability 的 95% 单侧下界
         lower = max(hoeffding_lower(loss, n) - 0.5, 0.0)
         member_id = f"oracle_{self.n_oracles:04d}"
@@ -288,9 +288,8 @@ class TrainingRun:
         data = collect_rollout(self.game, self.learner, self.pool, self.mirror_snapshot, self.rng, self.scorer, games,
                                both_seats = cfg.both_seats, shaping = cfg.proximal == "shaping",
                                exact = pre if cfg.loss_estimator == "exact" else None, normalize_field = cfg.normalize_field)
-        if cfg.proximal == "shaping":
-            self.learner.apply_shaping(data.steps, cfg.eta, data.field_mass)
-        metrics = self.learner.update(data.steps, data.field_mass)
+        metrics = self.learner.update(data.steps, data.field_mass,
+                                      shaping_eta = cfg.eta if cfg.proximal == "shaping" else 0.0)
         if cfg.proximal == "ema":
             self.learner.move_magnet(cfg.ema_rate)
         self.learner_games += games - data.probes

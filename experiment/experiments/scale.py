@@ -29,7 +29,7 @@ from experiment.experiments.tuning import load_selected
 from experiment.neural.config import RunConfig, config_from_dict
 from experiment.neural.envs import load_game, make_scorer, obs_and_action_size
 from experiment.neural.mlp import SmallMLP
-from experiment.neural.play import play_match
+from experiment.neural.matches import play_frozen
 from experiment.neural.policies import MixtureActor, frozen_actor
 
 SCALE_METHODS = ("selfplay", "rnad", "mmd", "emag", "pfsp", "coda_r", "psro")
@@ -239,7 +239,7 @@ def run_crossplay(options: RunOptions) -> Path:
             for j, (method_j, pol_j) in enumerate(policies):
                 if j <= i:
                     continue
-                s = play_match(game, pol_i, pol_j, rng, n_games, scorer)
+                s = play_frozen(game, pol_i, pol_j, rng, n_games, scorer)
                 by_method.setdefault(method_i, []).append(s)
                 by_method.setdefault(method_j, []).append(1.0 - s)
         scores[env] = by_method
@@ -269,7 +269,7 @@ def run_history_cell(payload: dict[str, Any], cell_dir: Path) -> dict[str, Any]:
     scorer = make_scorer(game)
     rng = np.random.default_rng(cfg.seed)
     actors = [_actor(*load_nets(cfg, path)) for _games, path in picked]
-    losses = [[1.0 - play_match(game, actors[i], actors[j], rng, payload["games"], scorer) for j in range(i)]
+    losses = [[1.0 - play_frozen(game, actors[i], actors[j], rng, payload["games"], scorer) for j in range(i)]
               for i in range(len(actors))]
     write_json(cell_dir / "history.json", dict(games = [g for g, _path in picked], losses = losses,
                                                games_per_pair = payload["games"]))

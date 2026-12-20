@@ -114,7 +114,9 @@ conda activate coda-r
 pip install -r requirements.txt
 ```
 
-`preflight` checks the game environments, training entry points, and evaluator consistency. `feasibility` estimates runtime and memory requirements per game. Formal preflight and exact evaluation of the larger games require [exp-a-spiel](https://github.com/gabrfarina/exp-a-spiel). `scale-eval` runs one evaluator at a time and requires approximately 30 GB of memory, including for smoke tests.
+`preflight` checks the game environments, training entry points, and evaluator consistency. `feasibility` estimates runtime and memory requirements per game. Formal preflight and exact evaluation of the larger games require [exp-a-spiel](https://github.com/gabrfarina/exp-a-spiel).
+
+Training runs on the CPU. `scale-eval` uses CUDA for batched policy inference when available and falls back to the CPU if GPU memory is insufficient. Full-tree traversal runs on the CPU, one evaluator at a time, and requires approximately 30 GB of system memory even for smoke tests.
 
 <details>
 <summary>Building exp-a-spiel on Windows</summary>

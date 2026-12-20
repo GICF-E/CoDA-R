@@ -205,6 +205,17 @@ class OpponentPool:
         if plan is None:
             raise RuntimeError("sample called outside a rollout")
         arm = int(rng.choice(plan.probs.size, p = plan.probs))
+        return self._draw(plan, arm)
+
+    def sample_batch(self, rng: np.random.Generator, n: int) -> list[tuple[Member | None, str, float]]:
+        """同一轮的分布固定，连续抽取对手时只构造一次累积分布。"""
+        plan = self._plan
+        if plan is None:
+            raise RuntimeError("sample_batch called outside a rollout")
+        arms = rng.choice(plan.probs.size, size = n, p = plan.probs)
+        return [self._draw(plan, int(arm)) for arm in arms]
+
+    def _draw(self, plan: RolloutPlan, arm: int) -> tuple[Member | None, str, float]:
         iw = plan.importance_ratio(arm)
         self._pending.iw_sum += iw
         self._pending.iw_sq_sum += iw * iw

@@ -241,6 +241,26 @@ def test_mirror_keeps_both_half_weight_trajectories_and_stops_on_kl():
     assert metrics["optimizer_steps"] == np.ceil(len(steps) / 16)
 
 
+def test_shaping_reuses_frozen_anchor_and_preserves_rewards():
+    game = load_game("kuhn_poker")
+    torch.manual_seed(48)
+    learner = PPOLearner(SmallMLP(*obs_and_action_size(game), 8), PPOHyper(epochs = 1), "cpu")
+    learner.snapshot_anchor()
+    assert learner.anchor is not None
+    with torch.no_grad():
+        learner.net.pi.bias[0] += 0.4
+    steps, _ = play_batch(game, learner, [Match(None, i % 2, mirror = True) for i in range(8)],
+                          np.random.default_rng(3), make_scorer(game), both_seats = True, shaping = True)
+    expected = [s.reward + 0.25 * (s.opponent_log_ratio - s.logp + learner.anchor_logp(s.obs, s.mask, s.action))
+                for s in steps]
+    calls = []
+    handle = learner.anchor.register_forward_hook(lambda *_: calls.append(1))
+    learner.update(steps, field_mass = 1.2, shaping_eta = 0.3)
+    handle.remove()
+    assert len(calls) == 1
+    np.testing.assert_allclose([s.reward for s in steps], expected, atol = 1e-6)
+
+
 @pytest.mark.parametrize("env", ["kuhn_poker", "goofspiel4", "leduc_poker"])
 def test_fast_tree_matches_independent_scalar_reference_and_uniform_scale(env: str):
     game = load_game(env)

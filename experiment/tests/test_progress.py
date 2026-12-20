@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from experiment.common.progress import Job, Progress, advance, counting, duration, forecast
-from experiment.common.runner import CellSpec, RunOptions, latest_records, prepare_output, run_cells
+from experiment.common.runner import CellSpec, RunOptions, _parallel_order, latest_records, prepare_output, run_cells
 from experiment.experiments import pilot
 from experiment.neural.budget import count_game, current_ledger, game_kind, measured_run
 
@@ -30,6 +30,18 @@ def test_progress_resumes_all_pilot_phases_before_prep():
     assert "6/6" in rows[2] and "1/66" in rows[3] and "0/72" in rows[4] and "0/108" in rows[5]
     assert "16384/32768 games" in rows[-1] and "P1 unit variance" in rows[-1]
     assert "finish ~" in rows[0] and "--:--:--" not in rows[1]
+
+
+def test_long_baselines_start_early_and_eta_uses_algorithm_rates():
+    def spec(method: str, game: str, seed: int):
+        return CellSpec(f"{method}-{game}-{seed}", dict(config = dict(
+            env = game, algorithm = method, seed = seed, budget = 100)))
+
+    jobs = [spec("ppo", "L", 0), spec("nfsp", "L", 1), spec("nfsp", "L", 2), spec("nfsp", "G", 1)]
+    assert _parallel_order(jobs) == [jobs[i] for i in (1, 3, 2, 0)]
+    done = [Job("Train", "ppo", "L", "games", 100, "done", elapsed = 1, algorithm = "ppo"),
+            Job("Train", "nfsp", "L", "games", 100, "done", elapsed = 6, algorithm = "nfsp")]
+    assert forecast(done + [Job.from_spec(jobs[2])], 1, 100) == {"Train": 6}
 
 
 def test_forecast_respects_barrier_and_shared_queue():

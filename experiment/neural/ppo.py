@@ -85,12 +85,20 @@ def policy_kl(logits: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
     return (logp.exp() * (logp - F.log_softmax(reference, dim = -1))).sum(-1).clamp_min(0)
 
 
+def _action_stats(logits: torch.Tensor, actions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Categorical.log_prob and entropy for a batch with one action per row."""
+    logp = logits - logits.logsumexp(dim = -1, keepdim = True)
+    selected = logp.gather(1, actions[:, None]).squeeze(1)
+    entropy = -(logp.clamp_min(torch.finfo(logp.dtype).min) * logp.softmax(-1)).sum(-1)
+    return selected, entropy
+
+
 class PPOLearner:
     def __init__(self, net: SmallMLP, hyper: PPOHyper, device: str, ent_coef: float = 0.0, kl_coef: float = 0.0):
         self.net = net.to(device)
         self.hyper = hyper
         self.device = device
-        self.opt = torch.optim.Adam(self.net.parameters(), lr = hyper.lr)
+        self.opt = torch.optim.Adam(self.net.parameters(), lr = hyper.lr, foreach = True)
         self.ent_coef = float(ent_coef)
         # > 0 时启用损失 KL 形式的近端项
         self.kl_coef = float(kl_coef)
@@ -117,15 +125,15 @@ class PPOLearner:
     def load_state(self, state: dict[str, torch.Tensor]) -> None:
         """换参数时同时重置优化器状态，避免旧动量带到新起点。"""
         self.net.load_state_dict(state)
-        self.opt = torch.optim.Adam(self.net.parameters(), lr = self.hyper.lr)
+        self.opt = torch.optim.Adam(self.net.parameters(), lr = self.hyper.lr, foreach = True)
 
     def set_lr(self, lr: float) -> None:
         for group in self.opt.param_groups:
             group["lr"] = lr
 
     def _tensors(self, steps: list[Step]) -> tuple[torch.Tensor, torch.Tensor]:
-        obs = torch.tensor(np.stack([s.obs for s in steps]), dtype = torch.float32, device = self.device)
-        mask = torch.tensor(np.stack([s.mask for s in steps]), dtype = torch.bool, device = self.device)
+        obs = torch.as_tensor(np.stack([s.obs for s in steps]), dtype = torch.float32, device = self.device)
+        mask = torch.as_tensor(np.stack([s.mask for s in steps]), dtype = torch.bool, device = self.device)
         return obs, mask
 
     @torch.no_grad()
@@ -146,21 +154,15 @@ class PPOLearner:
         logits, _value = self.anchor(o, m)
         return float(torch.distributions.Categorical(logits = logits).log_prob(torch.tensor([action], device = self.device)).item())
 
-    @torch.no_grad()
-    def apply_shaping(self, steps: list[Step], eta: float, field_mass: float) -> None:
+    @staticmethod
+    def _apply_shaping(steps: list[Step], scale: float, act: torch.Tensor, logp_pi: torch.Tensor,
+                       anchor: torch.Tensor) -> None:
         """
         R-NaD 收益变换：r' = r - c (log pi - log pi_anchor) + c * 对手 log-ratio。
         塑形收益随 advantage 再乘一次 iw，而 iw 的期望是场质量，所以系数取 c = eta / 场质量，
         使它与损失 KL 形式一样，是归一化训练场上强度为 eta 的近端项。
         """
-        if self.anchor is None or eta <= 0.0 or not steps:
-            return
-        scale = float(eta) / float(field_mass)
-        obs, mask = self._tensors(steps)
-        act = torch.tensor([s.action for s in steps], dtype = torch.long, device = self.device)
-        logits, _value = self.anchor(obs, mask)
-        logp_anchor = torch.distributions.Categorical(logits = logits).log_prob(act)
-        logp_pi = torch.tensor([s.logp for s in steps], dtype = torch.float32, device = self.device)
+        logp_anchor = torch.distributions.Categorical(logits = anchor).log_prob(act)
         delta = (scale * (logp_pi - logp_anchor)).cpu().numpy()
         for step, d in zip(steps, delta):
             step.reward = float(step.reward - d + scale * step.opponent_log_ratio)
@@ -174,7 +176,7 @@ class PPOLearner:
         weights = kl.new_tensor([s.iw for s in steps]) / field_mass
         return float(eta * (weights * kl).sum() / sum(s.seat_weight for s in steps))
 
-    def update(self, steps: list[Step], field_mass: float = 1.0) -> dict[str, float]:
+    def update(self, steps: list[Step], field_mass: float = 1.0, *, shaping_eta: float = 0.0) -> dict[str, float]:
         """一次 rollout 的 PPO 更新；field_mass 是本 rollout 训练场的总质量。"""
         if not steps or not any(s.iw > 0 for s in steps):
             return {"policy_loss": 0.0, "value_loss": 0.0, "entropy": 0.0}
@@ -182,6 +184,11 @@ class PPOLearner:
         obs, mask = self._tensors(steps)
         act = torch.tensor([s.action for s in steps], dtype = torch.long, device = self.device)
         logp_old = torch.tensor([s.logp for s in steps], dtype = torch.float32, device = self.device)
+        with torch.no_grad():
+            # 塑形与更新后的 KL 诊断使用同一批锚策略输出。
+            anchor = self.anchor(obs, mask)[0] if self.anchor is not None else None
+            if shaping_eta > 0 and anchor is not None:
+                self._apply_shaping(steps, shaping_eta / field_mass, act, logp_old, anchor)
         val_old = torch.tensor([s.value for s in steps], dtype = torch.float32, device = self.device)
         rew = torch.tensor([s.reward for s in steps], dtype = torch.float32, device = self.device)
         done = torch.tensor([s.done for s in steps], dtype = torch.bool, device = self.device)
@@ -197,7 +204,6 @@ class PPOLearner:
         adv = (raw - mean) / std.clamp_min(max(1e-8, h.adv_floor))
         with torch.no_grad():
             before = self.net(obs, mask)[0]
-            anchor = self.anchor(obs, mask)[0] if self.anchor is not None else None
         batches = max(1, int(np.ceil(equivalent / h.batch_size)))
         count = updates = 0
         totals = before.new_zeros(5)
@@ -209,13 +215,13 @@ class PPOLearner:
             perm = torch.randperm(n, device = self.device)
             for mb in torch.tensor_split(perm, batches):
                 logits, values = self.net(obs[mb], mask[mb])
-                dist = torch.distributions.Categorical(logits = logits)
-                ratio = torch.exp(dist.log_prob(act[mb]) - logp_old[mb])
+                logp, ent = _action_stats(logits, act[mb])
+                ratio = torch.exp(logp - logp_old[mb])
                 surrogate = torch.min(ratio * adv[mb], torch.clamp(ratio, 1 - h.clip_eps, 1 + h.clip_eps) * adv[mb])
                 policy_loss = -scale * (iw[mb] * surrogate).mean()
                 v_clip = val_old[mb] + (values - val_old[mb]).clamp(-h.clip_eps, h.clip_eps)
                 value_loss = scale * (iw[mb] * torch.max((values - ret[mb]).square(), (v_clip - ret[mb]).square())).mean()
-                entropy = scale * (reg_w[mb] * dist.entropy()).mean()
+                entropy = scale * (reg_w[mb] * ent).mean()
                 loss = policy_loss + h.vf_coef * value_loss - self.ent_coef * entropy
                 if self.kl_coef > 0 and anchor is not None:
                     loss = loss + self.kl_coef * scale * (reg_w[mb] * policy_kl(logits, anchor[mb])).mean()

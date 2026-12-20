@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 import eas
@@ -67,20 +68,22 @@ class ExactEvaluator:
                                                            self.traverser.compute_openspiel_infostates(1))
         self.span = float(load_game(env).max_utility() - load_game(env).min_utility())
 
+    @torch.inference_mode()
     def net_strategy(self, net: SmallMLP, player: int) -> np.ndarray:
         """与 TorchActor.probs 相同：float32 softmax，再在合法动作上归一化；非法动作的概率为精确的 0。"""
         legal = self.legal[player]
         infostates = self.infostates[player]
-        out = np.zeros(legal.shape, dtype = np.float64)
+        out = np.empty(legal.shape, dtype = np.float64)
         net.eval()
-        with torch.inference_mode():
-            for start in range(0, len(out), FORWARD_BATCH):
-                end = min(start + FORWARD_BATCH, len(out))
-                obs = torch.from_numpy(infostates[start:end].astype(np.float32))
-                logits, _value = net(obs, torch.from_numpy(legal[start:end]))
-                out[start:end] = torch.softmax(logits, dim = -1).numpy()
-        out *= legal
-        out /= out.sum(axis = 1, keepdims = True)
+        if torch.cuda.is_available():
+            try:
+                # 只复制当前成员和一批布尔输入，完整策略和遍历器留在主存。
+                _fill_strategy(deepcopy(net).cuda(), infostates, legal, out)
+                return out
+            except torch.cuda.OutOfMemoryError:
+                # 显存被占用时在 CPU 上从头填充，不混用两个设备的结果。
+                pass
+        _fill_strategy(net, infostates, legal, out)
         return out
 
     def strategies(self, nets: list[SmallMLP], weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -112,3 +115,16 @@ class ExactEvaluator:
         expl = 0.5 * (float(result.expl[0]) + float(result.expl[1]))
         return dict(exploitability = expl, norm_exploitability = expl / self.span, ev0 = float(result.ev0),
                     expl_vs_player0 = float(result.expl[0]), expl_vs_player1 = float(result.expl[1]))
+
+
+def _fill_strategy(net: SmallMLP, infostates: np.ndarray, legal: np.ndarray, out: np.ndarray) -> None:
+    device = next(net.parameters()).device
+    for start in range(0, len(out), FORWARD_BATCH):
+        rows = slice(start, start + FORWARD_BATCH)
+        obs = torch.from_numpy(infostates[rows]).to(device).float()
+        mask = torch.from_numpy(legal[rows]).to(device)
+        logits, _ = net(obs, mask)
+        probs = logits.softmax(-1).double()
+        probs *= mask
+        probs /= probs.sum(dim = 1, keepdim = True)
+        out[rows] = probs.cpu().numpy()
